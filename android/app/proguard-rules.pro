@@ -11,4 +11,12 @@
 -keep class com.swmansion.reanimated.** { *; }
 -keep class com.facebook.react.turbomodule.** { *; }
 
-# Add any project specific keep options here:
+# Proteger WorkManager y RoomDatabase (evita cierre al iniciar el APK)
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.Worker
+-keep class * extends androidx.work.InputMerger
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-dontwarn androidx.room.**
+-dontwarn androidx.work.**
