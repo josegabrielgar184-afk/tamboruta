@@ -3,9 +3,8 @@
     "name": "TamboRuta",
     "slug": "tamboruta",
     "version": "1.0.0",
-    "newArchEnabled": false,
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/favicon.png",
     "scheme": "tamboruta",
     "userInterfaceStyle": "light",
     "runtimeVersion": {
@@ -25,7 +24,7 @@
       "package": "com.chofera.tambogrande",
       "versionCode": 1,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/icon.png",
+        "foregroundImage": "./assets/images/favicon.png",
         "backgroundColor": "#059669"
       },
       "config": {
@@ -61,6 +60,7 @@
         {
           "android": {
             "minSdkVersion": 24,
+            "newArchEnabled": false,
             "enableProguardInReleaseBuilds": false,
             "enableShrinkResources": false
           }
@@ -85,7 +85,8 @@
           "cameraPermission": "Acceso a la cámara para enviar fotos."
         }
       ],
-      "expo-audio"
+      "expo-audio",
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true
