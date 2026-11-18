@@ -47,8 +47,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   init: () => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
-        const perfil = await cargarPerfil(fbUser.uid, fbUser.email);
-        set({ firebaseUser: fbUser, user: perfil, inicializado: true });
+        try {
+          const perfil = await cargarPerfil(fbUser.uid, fbUser.email);
+          set({ firebaseUser: fbUser, user: perfil, inicializado: true });
+        } catch {
+          set({ firebaseUser: fbUser, user: null, inicializado: true });
+        }
       } else {
         set({ firebaseUser: null, user: null, inicializado: true });
       }

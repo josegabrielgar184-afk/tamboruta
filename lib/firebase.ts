@@ -6,7 +6,13 @@ import {
   persistentMultipleTabManager,
   getFirestore,
 } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
+import {
+  initializeAuth,
+  getAuth,
+  // @ts-ignore: getReactNativePersistence se exporta en el bundle de React Native
+  getReactNativePersistence,
+} from 'firebase/auth';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getStorage } from 'firebase/storage';
 
 const firebaseConfig = {
@@ -33,17 +39,22 @@ if (Platform.OS === 'web') {
     firestoreDb = getFirestore(app);
   }
 } else {
+  firestoreDb = getFirestore(app);
+}
+
+let firebaseAuth;
+if (Platform.OS === 'web') {
+  firebaseAuth = getAuth(app);
+} else {
   try {
-    firestoreDb = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
+    firebaseAuth = initializeAuth(app, {
+      persistence: getReactNativePersistence(AsyncStorage),
     });
   } catch {
-    firestoreDb = getFirestore(app);
+    firebaseAuth = getAuth(app);
   }
 }
 
 export const db = firestoreDb;
-export const auth = getAuth(app);
+export const auth = firebaseAuth;
 export const storage = getStorage(app);
