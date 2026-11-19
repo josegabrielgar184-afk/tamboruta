@@ -83,7 +83,7 @@ const CATEGORIAS_PRODUCTO: string[] = [
   'Farmacias',
 ];
 
-const tienePrecio = (p: Producto) => p.precio != null && p.precio > 0;
+const tienePrecio = (p: Producto) => p.precio != null && Number(p.precio) > 0;
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -118,6 +118,28 @@ function getPesoPlan(plan?: string): number {
   if (plan === 'oro') return 3;
   if (plan === 'platino') return 2;
   return 1;
+}
+
+function seleccionarArchivoWeb(): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined') {
+      resolve(null);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      const objectUrl = URL.createObjectURL(file);
+      resolve(objectUrl);
+    };
+    input.click();
+  });
 }
 
 export default function TiendaScreen() {
@@ -306,17 +328,23 @@ export default function TiendaScreen() {
 
   const elegirVoucherFlash = async () => {
     try {
+      if (Platform.OS === 'web') {
+        const uriWeb = await seleccionarArchivoWeb();
+        if (uriWeb) setVoucherFlashUri(uriWeb);
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.4,
       });
-      if (!result.canceled && result.assets[0].uri) {
+      if (!result.canceled && result.assets[0]?.uri) {
         setVoucherFlashUri(result.assets[0].uri);
       }
-    } catch {
-      mostrarAlerta('Error', 'No se pudo cargar la captura del Yape.');
+    } catch (e: any) {
+      mostrarAlerta('Error', e?.message || 'No se pudo cargar la captura del Yape.');
     }
   };
 
@@ -386,22 +414,32 @@ export default function TiendaScreen() {
 
   const elegirFotoProducto = async () => {
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [4, 3],
-        quality: 0.45,
-      });
-      if (!result.canceled && result.assets[0].uri) {
-        setSubiendoFoto(true);
-        const url = await subirImagenStorage(
-          result.assets[0].uri,
-          `productos/${uid ?? 'tienda'}/${Date.now()}.jpg`
-        );
-        setNuevaImagenUrl(url);
+      let uriSeleccionada: string | null = null;
+
+      if (Platform.OS === 'web') {
+        uriSeleccionada = await seleccionarArchivoWeb();
+      } else {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions.Images,
+          allowsEditing: true,
+          aspect: [4, 3],
+          quality: 0.45,
+        });
+        if (!result.canceled && result.assets[0]?.uri) {
+          uriSeleccionada = result.assets[0].uri;
+        }
       }
-    } catch {
-      mostrarAlerta('Error', 'No se pudo subir la imagen del producto.');
+
+      if (!uriSeleccionada) return;
+
+      setSubiendoFoto(true);
+      const url = await subirImagenStorage(
+        uriSeleccionada,
+        `productos/${uid ?? 'tienda'}/${Date.now()}.jpg`
+      );
+      setNuevaImagenUrl(url);
+    } catch (e: any) {
+      mostrarAlerta('Error', e?.message || 'No se pudo subir la imagen del producto.');
     } finally {
       setSubiendoFoto(false);
     }
@@ -416,7 +454,9 @@ export default function TiendaScreen() {
 
     setProcesandoReserva(true);
     try {
-      const precioVal = nuevoPrecio.trim() === '' ? null : Number(nuevoPrecio);
+      const precioLimpio = nuevoPrecio.trim().replace(',', '.');
+      const precioNum = precioLimpio === '' ? null : Number(precioLimpio);
+      const precioVal = precioNum != null && !Number.isNaN(precioNum) ? precioNum : null;
 
       await addDoc(collection(db, 'productos'), {
         tiendaUid: uid,
@@ -512,11 +552,14 @@ export default function TiendaScreen() {
     if (!modalEditar || procesandoReserva) return;
     setProcesandoReserva(true);
     try {
-      const precioVal = editPrecio.trim() === '' ? null : Number(editPrecio);
+      const precioLimpio = editPrecio.trim().replace(',', '.');
+      const precioNum = precioLimpio === '' ? null : Number(precioLimpio);
+      const precioVal = precioNum != null && !Number.isNaN(precioNum) ? precioNum : null;
+
       await updateDoc(doc(db, 'productos', modalEditar.id), {
         nombre: editNombre.trim(),
         precio: precioVal,
-        stock: Number(editStock),
+        stock: Number(editStock) || 1,
         descripcion: editDescripcion.trim(),
       });
       mostrarAlerta('Actualizado', 'Tu producto ha sido modificado.');
@@ -821,7 +864,7 @@ export default function TiendaScreen() {
         </View>
       )}
 
-      {/* Barra fija de Categorías: siempre visible y bien proporcionada */}
+      {/* Barra fija de Categorías */}
       <View
         style={{
           backgroundColor: '#fff',
@@ -1388,7 +1431,7 @@ export default function TiendaScreen() {
               </View>
             </View>
 
-            <Text style={styles.label}>Foto del producto</Text>
+            <Text style={styles.label}>Foto del producto (opcional)</Text>
             <Pressable
               onPress={elegirFotoProducto}
               style={{

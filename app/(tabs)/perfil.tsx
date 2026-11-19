@@ -104,6 +104,27 @@ function mostrarAlerta(titulo: string, mensaje: string) {
   }
 }
 
+function seleccionarArchivoWeb(): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve(null);
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      resolve(URL.createObjectURL(file));
+    };
+    input.click();
+  });
+}
+
 async function leerVoucherConIA(
   uri: string,
   titularManual: string,
@@ -334,13 +355,19 @@ export default function PerfilScreen() {
     aspect: [number, number] = [4, 3]
   ) => {
     try {
+      if (Platform.OS === "web") {
+        const uriWeb = await seleccionarArchivoWeb();
+        if (uriWeb) setter(uriWeb);
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect,
         quality: 0.5,
       });
-      if (!result.canceled && result.assets[0].uri) {
+      if (!result.canceled && result.assets[0]?.uri) {
         setter(result.assets[0].uri);
       }
     } catch {
@@ -383,7 +410,7 @@ export default function PerfilScreen() {
         subirImagenStorage(fotoPlacaUri, `verificacion_chofer/${uid}/placa_${Date.now()}.jpg`),
       ]);
 
-      const diasGratis = 15;
+      const diasGratis = 30;
       await updateDoc(doc(db, "usuarios", uid), {
         rol: "chofer",
         estadoVerificacion: "pendiente",
@@ -401,7 +428,7 @@ export default function PerfilScreen() {
       setModalPostularChofer(false);
       mostrarAlerta(
         "Verificación Enviada",
-        "Validaremos que eres el titular de la unidad para activar tu sello de Chofer Verificado con 15 días gratis."
+        "Validaremos que eres el titular de la unidad para activar tu sello de Chofer Verificado con 30 días gratis."
       );
     } catch (e: any) {
       mostrarAlerta("Error", e?.message || "No se pudo enviar tu verificación.");
@@ -418,7 +445,7 @@ export default function PerfilScreen() {
     }
     setEnviandoPostulacion(true);
     try {
-      const diasGratis = 15;
+      const diasGratis = 30;
       await updateDoc(doc(db, "usuarios", uid), {
         rol: "tienda",
         nombreTienda: nombreNegocioNuevo.trim(),
@@ -433,7 +460,7 @@ export default function PerfilScreen() {
       setModalAbrirTienda(false);
       mostrarAlerta(
         "¡Tienda Activada!",
-        "Ya tienes 15 días gratis en Plan Plata para subir tus productos y recibir pedidos."
+        "Ya tienes 30 días gratis en Plan Plata para subir tus productos y recibir pedidos."
       );
     } catch (e: any) {
       mostrarAlerta("Error", e?.message || "No se pudo activar tu tienda.");
@@ -447,11 +474,11 @@ export default function PerfilScreen() {
       await updateDoc(doc(db, "usuarios", chofer.id), {
         estadoVerificacion: "verificado",
         estadoMembresia: "activa",
-        fechaVencimiento: Date.now() + 15 * 24 * 60 * 60 * 1000,
+        fechaVencimiento: Date.now() + 30 * 24 * 60 * 60 * 1000,
       });
       mostrarAlerta(
         "Titularidad Verificada",
-        `${chofer.nombre} ya tiene el sello Verificado y 15 días gratis.`
+        `${chofer.nombre} ya tiene el sello Verificado y 30 días gratis.`
       );
     } catch {
       mostrarAlerta("Error", "No se pudo verificar.");
@@ -764,7 +791,7 @@ export default function PerfilScreen() {
           <View style={styles.infoCard}>
             <Text style={styles.sectionTitle}>¿Quieres trabajar o vender en TamboRuta?</Text>
             <Text style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
-              Activa tu perfil comercial y empieza con 15 días gratis de prueba tecnológica:
+              Activa tu perfil comercial y empieza con 30 días gratis de prueba tecnológica:
             </Text>
 
             <View style={{ flexDirection: "row", gap: 10 }}>
@@ -898,7 +925,7 @@ export default function PerfilScreen() {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
               <Crown color="#d97706" size={18} />
               <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
-                Planes y Rangos (15 días gratis)
+                Planes y Rangos (30 días gratis)
               </Text>
             </View>
             <Text style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
@@ -1050,7 +1077,7 @@ export default function PerfilScreen() {
         <View style={styles.overlay}>
           <ScrollView style={styles.payModalCard} contentContainerStyle={{ paddingBottom: 24 }}>
             <Text style={{ fontSize: 19, fontWeight: "900", color: "#111827" }}>
-              Abrir mi Tienda (15 días gratis)
+              Abrir mi Tienda (30 días gratis)
             </Text>
             <Text style={{ fontSize: 12, color: "#6b7280", marginTop: 2, marginBottom: 12 }}>
               Publica tus productos y recibe pedidos ordenados con DNI y caserío.
@@ -1336,7 +1363,7 @@ export default function PerfilScreen() {
                 <TextInput
                   value={adminTitularYape}
                   onChangeText={setAdminTitularYape}
-                  placeholder="Ej: José Gabriel García..."
+                  placeholder="Ej: Administrador TamboRuta"
                   style={styles.input}
                 />
 
@@ -1546,7 +1573,7 @@ export default function PerfilScreen() {
                           onPress={() => aprobarChoferVerificado(ch)}
                         >
                           <Text style={styles.activateBtnText}>
-                            ✓ Verificar Titularidad (15 días gratis)
+                            ✓ Verificar Titularidad (30 días gratis)
                           </Text>
                         </Pressable>
                       </View>

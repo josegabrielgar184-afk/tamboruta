@@ -29,6 +29,7 @@ import {
   addDoc,
   serverTimestamp,
   updateDoc,
+  deleteDoc,
 } from 'firebase/firestore';
 import {
   MapPin,
@@ -78,6 +79,9 @@ interface ContraOferta {
   createdAt?: any;
 }
 
+const TIEMPO_EXPIRACION_SOLICITUD_MS = 12 * 60 * 1000; // 12 minutos (entre 10 y 15 min)
+const expiradasProcesadas = new Set<string>();
+
 const ZONA_DEFAULT = {
   latitude: -5.0561,
   longitude: -80.3472,
@@ -122,7 +126,7 @@ const GUIA_CONTENIDO = {
     },
     {
       titulo: '2. Ventaja de 15s y 30s por Rango',
-      desc: 'Arrancas con 15 días gratis. Los rangos Platino reciben rutas 15s antes, y Oro / Premium las ven al instante (30s antes) y aparecen #1 en ofertas.',
+      desc: 'Arrancas con 30 días gratis. Los rangos Platino reciben rutas 15s antes, y Oro / Premium las ven al instante (30s antes) y aparecen #1 en ofertas.',
     },
     {
       titulo: '3. Modo Sin Señal (CP11 / CP12)',
@@ -146,7 +150,7 @@ const GUIA_CONTENIDO = {
   seguridad: [
     {
       titulo: '1. Verifica siempre la placa',
-      desc: 'Antes de subir a la mototaxi, confirma que la placa y el nombre del chofer coincidan con la tarjeta del viaje en curso.',
+      desc: 'Antes de subir a la mototaxi, confirma que la placa coincida con la tarjeta del viaje en curso.',
     },
     {
       titulo: '2. Mural Comunal Seguro',
@@ -278,6 +282,13 @@ async function geocodificarTextoDestino(textoDestino: string): Promise<Coordenad
   } catch {}
 
   return null;
+}
+
+function getCreacionSolicitudMs(item: Solicitud): number {
+  const s = item as any;
+  if (s.creadoTimestamp) return Number(s.creadoTimestamp);
+  if (s.createdAt?.seconds) return Number(s.createdAt.seconds) * 1000;
+  return 0;
 }
 
 export default function RutasScreen() {
@@ -478,10 +489,10 @@ export default function RutasScreen() {
     const unsubEnc = onSnapshot(qEnc, (snapshot) => {
       if (!snapshot.empty) {
         const enc = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as any;
-        const yaParticipo = uid && (
-          (enc.tipo === 'abierta' && enc.respuestas && enc.respuestas[uid]) ||
-          (enc.tipo !== 'abierta' && enc.votos && enc.votos[uid])
-        );
+        const yaParticipo =
+          uid &&
+          ((enc.tipo === 'abierta' && enc.respuestas && enc.respuestas[uid]) ||
+            (enc.tipo !== 'abierta' && enc.votos && enc.votos[uid]));
         if (yaParticipo) return;
 
         AsyncStorage.getItem(`encuesta_no_mostrar_${enc.id}`).then((oculto) => {
@@ -697,15 +708,33 @@ export default function RutasScreen() {
     return unsub;
   }, []);
 
-  const solicitudes = solicitudesRaw.filter((item) => {
+  // Auto-limpieza de solicitudes abiertas sin respuesta después de 12 minutos (rango 10-15 min)
+  useEffect(() => {
+    solicitudesRaw.forEach((item) => {
+      const creadoMs = getCreacionSolicitudMs(item);
+      if (!creadoMs) return;
+      if (ahoraTick - creadoMs >= TIEMPO_EXPIRACION_SOLICITUD_MS && !expiradasProcesadas.has(item.id)) {
+        expiradasProcesadas.add(item.id);
+        deleteDoc(doc(db, 'solicitudes', item.id)).catch(() => {
+          updateDoc(doc(db, 'solicitudes', item.id), {
+            estado: 'expirada',
+            expiradaEn: serverTimestamp(),
+          }).catch(() => {});
+        });
+      }
+    });
+  }, [solicitudesRaw, ahoraTick]);
+
+  const solicitudesVigentes = solicitudesRaw.filter((item) => {
+    const creadoMs = getCreacionSolicitudMs(item);
+    if (!creadoMs) return true;
+    return ahoraTick - creadoMs < TIEMPO_EXPIRACION_SOLICITUD_MS;
+  });
+
+  const solicitudes = solicitudesVigentes.filter((item) => {
     if (!esChofer) return true;
     if (retrasoSegundosChofer === 0) return true;
-    const s = item as any;
-    const creadoMs = s.creadoTimestamp
-      ? Number(s.creadoTimestamp)
-      : s.createdAt?.seconds
-        ? s.createdAt.seconds * 1000
-        : 0;
+    const creadoMs = getCreacionSolicitudMs(item);
     if (!creadoMs) return true;
     const segundosTranscurridos = (ahoraTick - creadoMs) / 1000;
     return segundosTranscurridos >= retrasoSegundosChofer;
@@ -765,12 +794,15 @@ export default function RutasScreen() {
       }
       const chatDoc = snap.docs[0];
       const data = chatDoc.data() as any;
+      const placaChofer = String(data.choferPlaca || data.placa || '').trim();
 
       setViajeActivo({
         id: chatDoc.id,
         contraparte: esChofer
-          ? data.clienteNombre || 'Pasajero'
-          : data.choferNombre || 'Chofer',
+          ? 'Pasajero'
+          : placaChofer
+            ? `Placa ${placaChofer}`
+            : 'Unidad en ruta',
         precio: data.precioAcordado ?? data.precio ?? 0,
       });
 
@@ -1003,7 +1035,7 @@ export default function RutasScreen() {
           const msgRef = doc(collection(chatRef, 'mensajes'));
           tx.set(msgRef, {
             tipo: 'sistema',
-            texto: `🛡️ Carrera comprometida con ${nombreChofer} • Placa ${placaChofer}. Solo esta unidad puede realizar el servicio.`,
+            texto: `🛡️ Carrera comprometida · Placa ${placaChofer}. Solo esta unidad puede realizar el servicio.`,
             createdAt: serverTimestamp(),
           });
 
@@ -1025,6 +1057,7 @@ export default function RutasScreen() {
           precioAcordado: montoFinal,
           clienteNombre: sol.clienteNombre,
           choferNombre: nombreChofer,
+          choferPlaca: placaChofer,
         })
       );
 
@@ -1041,6 +1074,7 @@ export default function RutasScreen() {
     setTimeoutActivo(true);
     const s = sol as any;
     const pinSeguridad = String(Math.floor(1000 + Math.random() * 9000));
+    const placaOferta = (oferta as any)?.choferPlaca || 'Verificada';
 
     try {
       const resultado = await Promise.race([
@@ -1066,6 +1100,7 @@ export default function RutasScreen() {
             choferUid: oferta.choferUid,
             clienteNombre: sol.clienteNombre,
             choferNombre: oferta.choferNombre,
+            choferPlaca: placaOferta,
             origen: sol.caserio || 'Origen',
             destino: sol.destino,
             referencia: s.referencia || '',
@@ -1084,7 +1119,7 @@ export default function RutasScreen() {
           const msgRef = doc(collection(chatRef, 'mensajes'));
           tx.set(msgRef, {
             tipo: 'sistema',
-            texto: `🛡️ Carrera comprometida con ${oferta.choferNombre}. Solo esta unidad puede realizar el servicio.`,
+            texto: `🛡️ Carrera comprometida · Placa ${placaOferta}. Solo esta unidad puede realizar el servicio.`,
             createdAt: serverTimestamp(),
           });
 
@@ -1106,6 +1141,7 @@ export default function RutasScreen() {
           precioAcordado: oferta.precio,
           clienteNombre: sol.clienteNombre,
           choferNombre: oferta.choferNombre,
+          choferPlaca: placaOferta,
         })
       );
 
@@ -1406,6 +1442,8 @@ export default function RutasScreen() {
           const monto = s.precio ?? s.precioOferta ?? 0;
           const esCompartido = s.modalidad === 'compartido';
           const numCupos = Number(s.cupos || 1);
+          const etiquetaSolicitante =
+            esChofer && item.clienteUid !== uid ? 'Pasajero' : item.clienteNombre;
 
           return (
             <View style={styles.compactCard}>
@@ -1426,7 +1464,7 @@ export default function RutasScreen() {
                       style={{ fontWeight: '800', color: '#111827', fontSize: 14 }}
                       numberOfLines={1}
                     >
-                      {item.clienteNombre} {s.esMandado ? '· 📦 Mandado' : ''}
+                      {etiquetaSolicitante} {s.esMandado ? '· 📦 Mandado' : ''}
                     </Text>
                     <Text
                       style={{ color: '#059669', fontSize: 12, fontWeight: '700' }}
@@ -1592,7 +1630,7 @@ export default function RutasScreen() {
             <Text style={styles.burbujaSubtitulo} numberOfLines={1}>
               {mensajesSinLeer > 0
                 ? `¡${mensajesSinLeer} mensaje(s) nuevo(s)!`
-                : `Chat con ${viajeActivo.contraparte}`}
+                : `Chat · ${viajeActivo.contraparte}`}
             </Text>
           </View>
         </Pressable>

@@ -139,6 +139,11 @@ function contieneNumeroOContacto(texto: string): boolean {
 
 function detenerVoz() {
   try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {}
+  try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const SpeechMod = require('expo-speech');
     SpeechMod?.stop?.();
@@ -209,14 +214,41 @@ export default function ViajeChatScreen() {
       setLeyendoId(null);
       return;
     }
+
+    const limpio = msg.texto
+      .replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ0-9\s.,:;!?¡¿/-]/g, '')
+      .trim() || msg.texto;
+
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(limpio);
+          utter.lang = 'es-PE';
+          utter.rate = 0.95;
+          utter.onend = () => {
+            if (mountedRef.current) setLeyendoId(null);
+          };
+          utter.onerror = () => {
+            if (mountedRef.current) setLeyendoId(null);
+          };
+          setLeyendoId(msg.id);
+          window.speechSynthesis.speak(utter);
+          return;
+        } catch {}
+      }
+      setLeyendoId(null);
+      return;
+    }
+
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const SpeechMod = require('expo-speech');
+      if (!SpeechMod?.speak) {
+        setLeyendoId(null);
+        return;
+      }
       setLeyendoId(msg.id);
-      const limpio = msg.texto
-        .replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ0-9\s.,:;!?¡¿/-]/g, '')
-        .trim();
-      SpeechMod.speak(limpio || msg.texto, {
+      SpeechMod.speak(limpio, {
         language: 'es-PE',
         rate: 0.95,
         onDone: () => mountedRef.current && setLeyendoId(null),
@@ -225,7 +257,6 @@ export default function ViajeChatScreen() {
       });
     } catch {
       setLeyendoId(null);
-      mostrarAlerta('Aviso', 'Lectura de voz no disponible en este dispositivo.');
     }
   };
 
@@ -419,6 +450,7 @@ export default function ViajeChatScreen() {
     }
   };
 
+  // Al compartir viaje por seguridad, sí se incluye el nombre del chofer y los datos de la unidad
   const compartirViajeWhatsApp = () => {
     const info = chatData as any;
     const msg =
@@ -550,13 +582,18 @@ export default function ViajeChatScreen() {
   const enviarReporte = async () => {
     if (!chatId || !motivoReporte.trim() || !user || !chatData) return;
     try {
-      const acusadoUid =
-        user.uid === chatData.clienteUid ? chatData.choferUid : chatData.clienteUid;
+      const reportaCliente = user.uid === chatData.clienteUid;
+      const acusadoUid = reportaCliente ? chatData.choferUid : chatData.clienteUid;
+      const acusadoNombre = reportaCliente
+        ? (chatData as any)?.choferNombre || 'Chofer'
+        : chatData.clienteNombre || 'Pasajero';
+
       await addDoc(collection(db, 'reportes'), {
         viajeId: chatId,
         reportanteUid: user.uid,
         reportanteNombre: user.nombre,
         acusadoUid: acusadoUid || 'desconocido',
+        acusadoNombre,
         motivo: motivoReporte.trim(),
         mensajesSnapshot: mensajes.slice(-15).map((m) => `${m.senderNombre}: ${m.texto}`),
         estado: 'pendiente',
@@ -579,8 +616,14 @@ export default function ViajeChatScreen() {
     );
   }
 
-  const nombreContraparte = esChofer ? chatData?.clienteNombre : chatData?.choferNombre;
   const info = chatData as any;
+  const placaMostrar = String(info?.choferPlaca || '').trim();
+  // Durante el seguimiento normal del viaje, el pasajero ve la placa y el chofer ve 'Pasajero'
+  const nombreContraparte = esChofer
+    ? 'Pasajero'
+    : placaMostrar
+      ? `Placa ${placaMostrar}`
+      : 'Unidad en ruta';
   const etapaActual: 'hacia_cliente' | 'hacia_destino' = info?.clienteRecogido
     ? 'hacia_destino'
     : 'hacia_cliente';
@@ -665,7 +708,7 @@ export default function ViajeChatScreen() {
           <ShieldCheck color="#059669" size={18} />
           <View>
             <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827' }}>
-              Placa: {info?.choferPlaca || 'Verificada'} · PIN: {pinMostrar}
+              Placa: {placaMostrar || 'Verificada'} · PIN: {pinMostrar}
             </Text>
             <Text style={{ fontSize: 11, color: '#6b7280' }}>
               {etapaActual === 'hacia_cliente'

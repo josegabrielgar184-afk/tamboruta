@@ -138,6 +138,20 @@ export default function LoginScreen() {
 
         {modo === 'registro' && (
           <>
+            <View
+              style={{
+                backgroundColor: '#ecfdf5',
+                borderRadius: 14,
+                padding: 12,
+                borderWidth: 1,
+                borderColor: '#a7f3d0',
+                marginBottom: 14,
+              }}
+            >
+              <Text style={{ color: '#065f46', fontWeight: '800', fontSize: 13 }}>
+                🎁 30 días gratis al crear tu cuenta en TamboRuta
+              </Text>
+            </View>
             <Campo label="Nombre completo" value={nombre} onChange={setNombre} placeholder="Tu nombre y apellido" />
             <Campo
               label="Celular"
@@ -237,7 +251,7 @@ export default function LoginScreen() {
           }}
         >
           <Text style={{ color: '#fff', fontWeight: '800', fontSize: 17 }}>
-            {loading ? 'Procesando...' : modo === 'login' ? 'Ingresar' : 'Crear cuenta'}
+            {loading ? 'Procesando...' : modo === 'login' ? 'Ingresar' : 'Crear cuenta (30 días gratis)'}
           </Text>
         </Pressable>
 

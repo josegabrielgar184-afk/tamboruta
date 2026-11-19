@@ -37,11 +37,14 @@ export function BurbujaViaje() {
       }
       const d = snap.docs[0];
       const data = d.data() as any;
+      const placaChofer = String(data.choferPlaca || data.placa || '').trim();
       setViajeActivo({
         id: d.id,
         contraparte: esChofer
           ? data.clienteNombre || 'Pasajero'
-          : data.choferNombre || 'Chofer',
+          : placaChofer
+            ? `Placa ${placaChofer}`
+            : 'Unidad en ruta',
         destino: data.destino || 'Destino',
         precio: data.precioAcordado ?? data.precio ?? 0,
       });
@@ -89,7 +92,7 @@ export function BurbujaViaje() {
         <Text style={styles.subtitulo} numberOfLines={1}>
           {sinLeer > 0
             ? `¡${sinLeer} mensaje(s) nuevo(s)! Toca aquí`
-            : `Volver al chat con ${viajeActivo.contraparte}`}
+            : `Volver al chat · ${viajeActivo.contraparte}`}
         </Text>
       </View>
     </Pressable>

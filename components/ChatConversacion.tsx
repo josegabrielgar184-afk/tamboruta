@@ -112,12 +112,6 @@ export function ChatConversacion({
   }, []);
 
   useEffect(() => {
-    if (audio.errorAudio) {
-      mostrarAlerta('Audio', audio.errorAudio);
-    }
-  }, [audio.errorAudio]);
-
-  useEffect(() => {
     if (!chatId || !user) return;
 
     const q = query(

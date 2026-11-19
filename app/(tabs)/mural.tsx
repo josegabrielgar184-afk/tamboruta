@@ -88,6 +88,27 @@ function getColorPorUsuario(uidStr: string) {
   return PALETA_WHATSAPP[idx];
 }
 
+function seleccionarArchivoWeb(): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined') {
+      resolve(null);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      resolve(URL.createObjectURL(file));
+    };
+    input.click();
+  });
+}
+
 interface PublicacionMural {
   id: string;
   creadorUid: string;
@@ -269,21 +290,30 @@ export default function MuralScreen() {
 
   const subirFotoDesdeGaleria = async () => {
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [4, 3],
-        quality: 0.4,
-      });
+      let uriSeleccionada: string | null = null;
 
-      if (!result.canceled && result.assets[0].uri) {
-        setSubiendoFoto(true);
-        const url = await subirImagenStorage(
-          result.assets[0].uri,
-          `mural/${uid || 'anon'}/${Date.now()}.jpg`
-        );
-        setFotoUri(url);
+      if (Platform.OS === 'web') {
+        uriSeleccionada = await seleccionarArchivoWeb();
+      } else {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions.Images,
+          allowsEditing: true,
+          aspect: [4, 3],
+          quality: 0.4,
+        });
+        if (!result.canceled && result.assets[0]?.uri) {
+          uriSeleccionada = result.assets[0].uri;
+        }
       }
+
+      if (!uriSeleccionada) return;
+
+      setSubiendoFoto(true);
+      const url = await subirImagenStorage(
+        uriSeleccionada,
+        `mural/${uid || 'anon'}/${Date.now()}.jpg`
+      );
+      setFotoUri(url);
     } catch (e: any) {
       mostrarAlerta('Error', e?.message ?? 'No se pudo subir la imagen.');
     } finally {
@@ -292,7 +322,10 @@ export default function MuralScreen() {
   };
 
   const publicarEnMural = async () => {
-    if (!uid) return;
+    if (!uid) {
+      mostrarAlerta('Sesión requerida', 'Inicia sesión para publicar en el Mural.');
+      return;
+    }
 
     if (miPublicacionActiva) {
       mostrarAlerta(

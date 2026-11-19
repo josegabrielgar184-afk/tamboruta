@@ -86,6 +86,8 @@ const CATEGORIAS: string[] = [
   'Farmacias',
 ];
 
+const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
+
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
     window.alert(`${titulo}: ${mensaje}`);
@@ -107,6 +109,27 @@ function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void)
   }
 }
 
+function seleccionarArchivoWeb(): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined') {
+      resolve(null);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      resolve(URL.createObjectURL(file));
+    };
+    input.click();
+  });
+}
+
 function getLimitePorPlan(plan?: string): number {
   if (plan === 'premium') return 999;
   if (plan === 'oro') return 40;
@@ -114,7 +137,13 @@ function getLimitePorPlan(plan?: string): number {
   return 12;
 }
 
+function getFechaReservaMs(r: Reserva): number {
+  if (r.createdAt?.seconds) return Number(r.createdAt.seconds) * 1000;
+  return Date.now();
+}
+
 type Tab = 'reservas' | 'vitrina';
+type SeccionPedidos = 'nuevos' | 'semana' | 'pasados';
 
 export default function ReservasScreen() {
   const user = useAuthStore((s) => s.user) as Usuario | null;
@@ -123,6 +152,7 @@ export default function ReservasScreen() {
 
   const [perfil, setPerfil] = useState<any>(null);
   const [tab, setTab] = useState<Tab>('reservas');
+  const [seccionPedidos, setSeccionPedidos] = useState<SeccionPedidos>('nuevos');
   const [reservas, setReservas] = useState<Reserva[]>([]);
   const [misProductos, setMisProductos] = useState<MiProducto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -179,6 +209,12 @@ export default function ReservasScreen() {
 
   const seleccionarFotoProducto = async () => {
     try {
+      if (Platform.OS === 'web') {
+        const uriWeb = await seleccionarArchivoWeb();
+        if (uriWeb) setPFotoUri(uriWeb);
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
@@ -186,7 +222,7 @@ export default function ReservasScreen() {
         quality: 0.45,
       });
 
-      if (!result.canceled && result.assets[0].uri) {
+      if (!result.canceled && result.assets[0]?.uri) {
         setPFotoUri(result.assets[0].uri);
       }
     } catch {
@@ -312,7 +348,21 @@ export default function ReservasScreen() {
   };
 
   const activos = misProductos.filter((p) => p.activo !== false);
-  const pendientesCount = reservas.filter((r) => r.estado === 'pendiente').length;
+  const ahora = Date.now();
+  const pedidosNuevos = reservas.filter((r) => r.estado === 'pendiente');
+  const pedidosEstaSemana = reservas.filter(
+    (r) => r.estado !== 'pendiente' && ahora - getFechaReservaMs(r) <= SIETE_DIAS_MS
+  );
+  const pedidosPasados = reservas.filter(
+    (r) => r.estado !== 'pendiente' && ahora - getFechaReservaMs(r) > SIETE_DIAS_MS
+  );
+
+  const reservasVisibles =
+    seccionPedidos === 'nuevos'
+      ? pedidosNuevos
+      : seccionPedidos === 'semana'
+        ? pedidosEstaSemana
+        : pedidosPasados;
 
   return (
     <View
@@ -366,7 +416,7 @@ export default function ReservasScreen() {
                 color: tab === 'reservas' ? '#059669' : '#6b7280',
               }}
             >
-              📋 Tiques / Pedidos ({pendientesCount})
+              📋 Tiques / Pedidos ({pedidosNuevos.length})
             </Text>
           </Pressable>
 
@@ -397,14 +447,70 @@ export default function ReservasScreen() {
         <ActivityIndicator color="#059669" style={{ marginTop: 40 }} />
       ) : tab === 'reservas' ? (
         <FlatList
-          data={reservas}
+          data={reservasVisibles}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 60 }}
+          ListHeaderComponent={
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginBottom: 12 }}
+            >
+              <Pressable
+                onPress={() => setSeccionPedidos('nuevos')}
+                style={[
+                  styles.seccionChip,
+                  seccionPedidos === 'nuevos' && styles.seccionChipActivo,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.seccionChipText,
+                    seccionPedidos === 'nuevos' && { color: '#fff' },
+                  ]}
+                >
+                  Nuevos ({pedidosNuevos.length})
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSeccionPedidos('semana')}
+                style={[
+                  styles.seccionChip,
+                  seccionPedidos === 'semana' && styles.seccionChipActivo,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.seccionChipText,
+                    seccionPedidos === 'semana' && { color: '#fff' },
+                  ]}
+                >
+                  Esta semana ({pedidosEstaSemana.length})
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSeccionPedidos('pasados')}
+                style={[
+                  styles.seccionChip,
+                  seccionPedidos === 'pasados' && styles.seccionChipActivo,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.seccionChipText,
+                    seccionPedidos === 'pasados' && { color: '#fff' },
+                  ]}
+                >
+                  Semana pasada / Historial ({pedidosPasados.length})
+                </Text>
+              </Pressable>
+            </ScrollView>
+          }
           ListEmptyComponent={
             <View style={{ alignItems: 'center', marginTop: 40 }}>
               <Package color="#d1d5db" size={40} />
               <Text style={{ color: '#9ca3af', marginTop: 12 }}>
-                Aún no tienes pedidos registrados.
+                No hay pedidos en esta sección.
               </Text>
             </View>
           }
@@ -881,5 +987,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e5e7eb',
     color: '#111827',
+  },
+  seccionChip: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    marginRight: 8,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  seccionChipActivo: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  seccionChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#374151',
   },
 });
