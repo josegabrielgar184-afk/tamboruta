@@ -22,10 +22,10 @@
     },
     "android": {
       "package": "com.chofera.tambogrande",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/favicon.png",
-        "backgroundColor": "#059669"
+        "backgroundColor": "#141416"
       },
       "config": {
         "googleMaps": {
@@ -62,7 +62,8 @@
             "minSdkVersion": 24,
             "newArchEnabled": false,
             "enableProguardInReleaseBuilds": false,
-            "enableShrinkResources": false
+            "enableShrinkResources": false,
+            "enableMinifyInReleaseBuilds": false
           }
         }
       ],
@@ -98,8 +99,9 @@
         }
       },
       "eas": {
-        "projectId": "babbc2dc-103a-4cf1-86bf-067bd75c6c3f"
+        "projectId": "9a6c9106-156b-4867-8bca-d983708cc296"
       }
-    }
+    },
+    "owner": "garras2"
   }
 }
