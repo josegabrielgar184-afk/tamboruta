@@ -17,6 +17,14 @@ import { MessageSquare, Home, Store, User, Shield, MessageCircle } from "lucide-
 import { auth, db } from "@/lib/firebase";
 import { useAuthStore } from "@/store/useAuthStore";
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === "web") {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
 export default function TabsLayout() {
   const router = useRouter();
   const storeUser = useAuthStore((s: any) => s.user);
@@ -48,6 +56,15 @@ export default function TabsLayout() {
     precio: number;
   } | null>(null);
   const [mensajesSinLeer, setMensajesSinLeer] = useState(0);
+
+  // Solicita permiso de notificaciones del navegador al iniciar
+  useEffect(() => {
+    if (Platform.OS === "web" && typeof window !== "undefined" && "Notification" in window) {
+      if (Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!uid) {
@@ -128,12 +145,12 @@ export default function TabsLayout() {
 
   const handleConfirmarRegistro = async () => {
     if (!uid || !rol) {
-      Alert.alert("Falta elegir rol", "Selecciona si serás Pasajero, Chofer o Tienda.");
+      mostrarAlerta("Falta elegir rol", "Selecciona si serás Pasajero, Chofer o Tienda.");
       return;
     }
 
     if (rol === "pasajero" && (!datos.nombre.trim() || !datos.telefono.trim())) {
-      Alert.alert("Datos incompletos", "Ingresa tu nombre completo y teléfono.");
+      mostrarAlerta("Datos incompletos", "Ingresa tu nombre completo y teléfono.");
       return;
     }
 
@@ -145,7 +162,7 @@ export default function TabsLayout() {
         !datos.vehiculoModelo.trim() ||
         !datos.vehiculoColor.trim())
     ) {
-      Alert.alert("Datos incompletos", "Completa todos los datos de tu vehículo y contacto.");
+      mostrarAlerta("Datos incompletos", "Completa todos los datos de tu vehículo y contacto.");
       return;
     }
 
@@ -156,7 +173,7 @@ export default function TabsLayout() {
         !datos.direccionTienda.trim() ||
         !datos.yapeTienda.trim())
     ) {
-      Alert.alert("Datos incompletos", "Completa todos los datos de tu tienda y Yape/Plin.");
+      mostrarAlerta("Datos incompletos", "Completa todos los datos de tu tienda y Yape/Plin.");
       return;
     }
 
@@ -179,7 +196,7 @@ export default function TabsLayout() {
       );
       setRequiereOnboarding(false);
     } catch (error: any) {
-      Alert.alert("Error al guardar", error?.message || "Intenta nuevamente.");
+      mostrarAlerta("Error al guardar", error?.message || "Intenta nuevamente.");
     } finally {
       setGuardando(false);
     }
@@ -192,6 +209,17 @@ export default function TabsLayout() {
           headerShown: false,
           tabBarActiveTintColor: "#059669",
           tabBarInactiveTintColor: "#6b7280",
+          tabBarStyle:
+            Platform.OS === "web"
+              ? {
+                  height: 62,
+                  paddingBottom: 8,
+                  paddingTop: 6,
+                  backgroundColor: "#ffffff",
+                  borderTopWidth: 1,
+                  borderTopColor: "#e5e7eb",
+                }
+              : undefined,
         }}
       >
         <Tabs.Screen
@@ -267,6 +295,7 @@ export default function TabsLayout() {
         <KeyboardAvoidingView
           style={{ flex: 1, backgroundColor: "#f9fafb" }}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
+          enabled={Platform.OS !== "web"}
         >
           <ScrollView
             contentContainerStyle={styles.modalContent}
@@ -411,7 +440,11 @@ export default function TabsLayout() {
 }
 
 const styles = StyleSheet.create({
-  modalContent: { padding: 24, paddingTop: 48, paddingBottom: 60 },
+  modalContent: {
+    padding: 24,
+    paddingTop: Platform.OS === "web" ? 20 : 48,
+    paddingBottom: 60,
+  },
   title: { fontSize: 24, fontWeight: "bold", color: "#111827", marginBottom: 8 },
   warning: {
     backgroundColor: "#fef3c7",
@@ -453,7 +486,7 @@ const styles = StyleSheet.create({
   submitText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
   burbujaFlotante: {
     position: "absolute",
-    bottom: 68,
+    bottom: 74,
     right: 16,
     backgroundColor: "#059669",
     borderRadius: 30,

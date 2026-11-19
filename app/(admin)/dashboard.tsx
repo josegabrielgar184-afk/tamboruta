@@ -10,6 +10,7 @@ import {
   Modal,
   TextInput,
   Switch,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -54,6 +55,27 @@ import { esRolAdmin } from '@/types';
 type AdminTab = 'membresias' | 'flash' | 'equipo' | 'soporte' | 'config';
 
 const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
+
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'No', style: 'cancel' },
+      { text: 'Sí, eliminar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
 
 function calcularParametrosPlan(plan: string) {
   const limiteProductos =
@@ -158,7 +180,6 @@ export default function AdminDashboardScreen() {
       setPagosMes(lista);
     });
 
-    // Conectado con la colección 'mural' donde tienda.tsx envía los anuncios Flash
     const qFlash = query(
       collection(db, 'mural'),
       where('tipo', '==', 'flash'),
@@ -240,18 +261,18 @@ export default function AdminDashboardScreen() {
         estadoMembresia: 'activa',
         fechaVencimiento: Date.now() + 15 * 24 * 60 * 60 * 1000,
       });
-      Alert.alert(
+      mostrarAlerta(
         'Titularidad Verificada',
         `${chofer.nombre} ya tiene el sello Verificado y 15 días gratis.`
       );
     } catch {
-      Alert.alert('Error', 'No se pudo verificar.');
+      mostrarAlerta('Error', 'No se pudo verificar.');
     }
   };
 
   const aprobarMembresia = async (sol: any) => {
     if (!puedeMembresias) {
-      Alert.alert('Sin permiso', 'El Super Admin no te habilitó aprobar membresías.');
+      mostrarAlerta('Sin permiso', 'El Super Admin no te habilitó aprobar membresías.');
       return;
     }
     try {
@@ -284,12 +305,12 @@ export default function AdminDashboardScreen() {
         aprobadoEn: serverTimestamp(),
       });
 
-      Alert.alert(
+      mostrarAlerta(
         'Membresía activada',
         `Plan ${sol.planNombre} (+${dias} días) activado. El voucher se eliminó de Storage.`
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo aprobar.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo aprobar.');
     }
   };
 
@@ -304,7 +325,7 @@ export default function AdminDashboardScreen() {
 
   const aprobarFlash = async (item: any) => {
     if (!puedeFlash) {
-      Alert.alert('Sin permiso', 'El Super Admin no te habilitó aprobar anuncios Flash.');
+      mostrarAlerta('Sin permiso', 'El Super Admin no te habilitó aprobar anuncios Flash.');
       return;
     }
     try {
@@ -327,12 +348,12 @@ export default function AdminDashboardScreen() {
         aprobadoEn: serverTimestamp(),
       });
 
-      Alert.alert(
+      mostrarAlerta(
         'Flash publicado (24h)',
         'El producto ya gira en la sección Flash de Tienda y el voucher fue limpiado.'
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo aprobar el Flash.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo aprobar el Flash.');
     }
   };
 
@@ -355,7 +376,7 @@ export default function AdminDashboardScreen() {
           esAyudante: false,
           permisos: null,
         });
-        Alert.alert('Actualizado', `${targetUser.nombre} ya no es ayudante.`);
+        mostrarAlerta('Actualizado', `${targetUser.nombre} ya no es ayudante.`);
       } else {
         await updateDoc(doc(db, 'usuarios', targetUser.id), {
           rolAnterior: targetUser.rol || 'pasajero',
@@ -367,13 +388,13 @@ export default function AdminDashboardScreen() {
             moderarMural: true,
           },
         });
-        Alert.alert(
+        mostrarAlerta(
           'Ayudante asignado',
           `${targetUser.nombre} ahora puede ayudarte a revisar pagos y Mural (sin acceso a tu QR Yape).`
         );
       }
     } catch (e: any) {
-      Alert.alert('Error', e?.message || 'No se pudo cambiar el rol.');
+      mostrarAlerta('Error', e?.message || 'No se pudo cambiar el rol.');
     }
   };
 
@@ -410,10 +431,10 @@ export default function AdminDashboardScreen() {
         );
         setVideoPromoUrl(url);
         setVideoPromoActivo(true);
-        Alert.alert('Video listo', 'Pulsa Guardar Video Promo para activarlo en tu pantalla.');
+        mostrarAlerta('Video listo', 'Pulsa Guardar Video Promo para activarlo en tu pantalla.');
       }
     } catch (e: any) {
-      Alert.alert('Error', e?.message || 'No se pudo subir el video.');
+      mostrarAlerta('Error', e?.message || 'No se pudo subir el video.');
     } finally {
       setSubiendoVideo(false);
     }
@@ -432,14 +453,14 @@ export default function AdminDashboardScreen() {
         },
         { merge: true }
       );
-      Alert.alert(
+      mostrarAlerta(
         'Video guardado',
         videoPromoActivo
           ? 'Activado en tu cuenta Super Admin.'
           : 'Desactivado.'
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message || 'No se pudo guardar.');
+      mostrarAlerta('Error', e?.message || 'No se pudo guardar.');
     } finally {
       setGuardandoVideo(false);
     }
@@ -459,7 +480,7 @@ export default function AdminDashboardScreen() {
         setQrUrl(url);
       }
     } catch {
-      Alert.alert('Error', 'No se pudo subir la imagen del QR.');
+      mostrarAlerta('Error', 'No se pudo subir la imagen del QR.');
     } finally {
       setSubiendoQr(false);
     }
@@ -480,9 +501,9 @@ export default function AdminDashboardScreen() {
         },
         { merge: true }
       );
-      Alert.alert('Guardado', 'Tu QR, número de Yape y guía visual ya están activos en toda la app.');
+      mostrarAlerta('Guardado', 'Tu QR, número de Yape y guía visual ya están activos en toda la app.');
     } catch (e: any) {
-      Alert.alert('Error', e?.message || 'No se pudo guardar.');
+      mostrarAlerta('Error', e?.message || 'No se pudo guardar.');
     } finally {
       setGuardandoConfig(false);
     }
@@ -491,11 +512,11 @@ export default function AdminDashboardScreen() {
   const lanzarEncuesta = async () => {
     if (!esSuperAdmin) return;
     if (!preguntaEncuesta.trim()) {
-      Alert.alert('Faltan datos', 'Escribe la pregunta de la encuesta.');
+      mostrarAlerta('Faltan datos', 'Escribe la pregunta de la encuesta.');
       return;
     }
     if (tipoEncuesta === 'cerrada' && (!opcion1.trim() || !opcion2.trim())) {
-      Alert.alert('Faltan datos', 'Escribe al menos 2 opciones de respuesta para la encuesta cerrada.');
+      mostrarAlerta('Faltan datos', 'Escribe al menos 2 opciones de respuesta para la encuesta cerrada.');
       return;
     }
     setCreandoEncuesta(true);
@@ -531,9 +552,9 @@ export default function AdminDashboardScreen() {
       setOpcion1('');
       setOpcion2('');
       setOpcion3('');
-      Alert.alert('Encuesta semanal publicada', `Semana ${semanaActual}. Los usuarios la verán al abrir TamboRuta.`);
+      mostrarAlerta('Encuesta semanal publicada', `Semana ${semanaActual}. Los usuarios la verán al abrir TamboRuta.`);
     } catch (e: any) {
-      Alert.alert('Error', e?.message || 'No se pudo crear la encuesta.');
+      mostrarAlerta('Error', e?.message || 'No se pudo crear la encuesta.');
     } finally {
       setCreandoEncuesta(false);
     }
@@ -546,7 +567,6 @@ export default function AdminDashboardScreen() {
   const obtenerSemanaActual = () => {
     const ahora = new Date();
     const enero4 = new Date(ahora.getFullYear(), 0, 4);
-    const diaSemana = (ahora.getDay() + 6) % 7;
     const diffDias = Math.floor((ahora.getTime() - enero4.getTime()) / 86400000);
     const numSemana = Math.ceil((diffDias + enero4.getDay() + 1) / 7);
     return `${ahora.getFullYear()}-W${String(numSemana).padStart(2, '0')}`;
@@ -559,19 +579,16 @@ export default function AdminDashboardScreen() {
     }).catch(() => {});
   };
 
-  const eliminarMensajeSoporte = async (solId: string) => {
-    Alert.alert('Eliminar consulta', '¿Seguro que deseas eliminar este mensaje?', [
-      { text: 'No', style: 'cancel' },
-      {
-        text: 'Sí, eliminar',
-        style: 'destructive',
-        onPress: () => {
-          updateDoc(doc(db, 'soporte_supervisor', solId), {
-            eliminado: true,
-          }).catch(() => {});
-        },
-      },
-    ]);
+  const eliminarMensajeSoporte = (solId: string) => {
+    confirmarAccion(
+      'Eliminar consulta',
+      '¿Seguro que deseas eliminar este mensaje?',
+      () => {
+        updateDoc(doc(db, 'soporte_supervisor', solId), {
+          eliminado: true,
+        }).catch(() => {});
+      }
+    );
   };
 
   if (!tieneAcceso) {
@@ -627,7 +644,7 @@ export default function AdminDashboardScreen() {
       <View
         style={{
           paddingHorizontal: 18,
-          paddingTop: 52,
+          paddingTop: Platform.OS === 'web' ? 16 : 52,
           paddingBottom: 12,
           backgroundColor: '#fff',
           borderBottomWidth: 1,
@@ -660,7 +677,7 @@ export default function AdminDashboardScreen() {
 
         <ScrollView
           horizontal
-          showsHorizontalScrollIndicator
+          showsHorizontalScrollIndicator={false}
           style={{ backgroundColor: '#f3f4f6', borderRadius: 12, paddingVertical: 3 }}
           contentContainerStyle={{ paddingHorizontal: 6, gap: 3 }}
         >

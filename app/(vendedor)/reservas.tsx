@@ -86,6 +86,27 @@ const CATEGORIAS: string[] = [
   'Farmacias',
 ];
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Eliminar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
+
 function getLimitePorPlan(plan?: string): number {
   if (plan === 'premium') return 999;
   if (plan === 'oro') return 40;
@@ -107,7 +128,6 @@ export default function ReservasScreen() {
   const [loading, setLoading] = useState(true);
   const [modalProducto, setModalProducto] = useState(false);
 
-  // Formulario nuevo producto
   const [pNombre, setPNombre] = useState('');
   const [pDesc, setPDesc] = useState('');
   const [pPrecio, setPPrecio] = useState('');
@@ -170,21 +190,21 @@ export default function ReservasScreen() {
         setPFotoUri(result.assets[0].uri);
       }
     } catch {
-      Alert.alert('Error', 'No se pudo abrir la galería.');
+      mostrarAlerta('Error', 'No se pudo abrir la galería.');
     }
   };
 
   const cambiarEstadoReserva = async (r: Reserva, nuevoEstado: 'confirmada' | 'rechazada') => {
     try {
       await updateDoc(doc(db, 'reservas', r.id), { estado: nuevoEstado });
-      Alert.alert(
+      mostrarAlerta(
         nuevoEstado === 'confirmada' ? 'Pedido Confirmado' : 'Pedido Rechazado',
         nuevoEstado === 'confirmada'
           ? 'El pedido quedó marcado como confirmado en tu lista.'
           : 'El pedido fue marcado como rechazado.'
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo actualizar el pedido.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo actualizar el pedido.');
     }
   };
 
@@ -214,14 +234,14 @@ export default function ReservasScreen() {
       });
       router.push(`/chat/tienda/${chatRef.id}` as any);
     } catch {
-      Alert.alert('Error', 'No se pudo abrir el chat con el cliente.');
+      mostrarAlerta('Error', 'No se pudo abrir el chat con el cliente.');
     }
   };
 
   const abrirAgregarProducto = () => {
     const activos = misProductos.filter((p) => p.activo !== false);
     if (activos.length >= limiteProductos) {
-      Alert.alert(
+      mostrarAlerta(
         'Límite alcanzado',
         `Tu plan ${planActual.toUpperCase()} permite hasta ${limiteProductos} productos activos. Mejora tu rango en Perfil o elimina uno antiguo.`
       );
@@ -233,7 +253,7 @@ export default function ReservasScreen() {
   const guardarProducto = async () => {
     if (!uid) return;
     if (!pNombre.trim()) {
-      Alert.alert('Faltan datos', 'El nombre del producto es obligatorio.');
+      mostrarAlerta('Faltan datos', 'El nombre del producto es obligatorio.');
       return;
     }
 
@@ -263,7 +283,7 @@ export default function ReservasScreen() {
         createdAt: serverTimestamp(),
       });
 
-      Alert.alert('Éxito', 'Producto publicado en tu catálogo.');
+      mostrarAlerta('Éxito', 'Producto publicado en tu catálogo.');
       setModalProducto(false);
       setPNombre('');
       setPDesc('');
@@ -271,35 +291,44 @@ export default function ReservasScreen() {
       setPStock('10');
       setPFotoUri(null);
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo guardar el producto.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo guardar el producto.');
     } finally {
       setGuardando(false);
     }
   };
 
   const eliminarProducto = (p: MiProducto) => {
-    Alert.alert('Eliminar producto', `¿Eliminar "${p.nombre}" de tu vitrina?`, [
-      { text: 'Cancelar', style: 'cancel' },
-      {
-        text: 'Eliminar',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteDoc(doc(db, 'productos', p.id));
-          } catch (e: any) {
-            Alert.alert('Error', e?.message ?? 'No se pudo eliminar.');
-          }
-        },
-      },
-    ]);
+    confirmarAccion(
+      'Eliminar producto',
+      `¿Eliminar "${p.nombre}" de tu vitrina?`,
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'productos', p.id));
+        } catch (e: any) {
+          mostrarAlerta('Error', e?.message ?? 'No se pudo eliminar.');
+        }
+      }
+    );
   };
 
   const activos = misProductos.filter((p) => p.activo !== false);
   const pendientesCount = reservas.filter((r) => r.estado === 'pendiente').length;
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#f9fafb' }}>
-      <View style={{ paddingHorizontal: 20, paddingTop: 56, paddingBottom: 14 }}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: '#f9fafb',
+        ...(Platform.OS === 'web' ? ({ height: '100dvh' } as any) : {}),
+      }}
+    >
+      <View
+        style={{
+          paddingHorizontal: 20,
+          paddingTop: Platform.OS === 'web' ? 16 : 56,
+          paddingBottom: 14,
+        }}
+      >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 }}>
           <Pressable onPress={() => router.replace('/(tabs)/tienda' as any)}>
             <ArrowLeft color="#111827" size={24} />
@@ -448,7 +477,6 @@ export default function ReservasScreen() {
                   </View>
                 </View>
 
-                {/* Ficha antifraude del cliente (DNI y Caserío) */}
                 <View
                   style={{
                     backgroundColor: '#f3f4f6',

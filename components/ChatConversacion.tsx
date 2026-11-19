@@ -68,6 +68,14 @@ const ZONA_DEFAULT = {
   longitudeDelta: 0.02,
 };
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
 export function ChatConversacion({
   chatId,
   chatCollection,
@@ -105,7 +113,7 @@ export function ChatConversacion({
 
   useEffect(() => {
     if (audio.errorAudio) {
-      Alert.alert('Audio', audio.errorAudio);
+      mostrarAlerta('Audio', audio.errorAudio);
     }
   }, [audio.errorAudio]);
 
@@ -141,7 +149,7 @@ export function ChatConversacion({
         setMensajes(lista);
         setLoading(false);
       },
-      (err) => {
+      () => {
         if (!mountedRef.current) return;
         setErrorCarga('No se pudieron cargar los mensajes.');
         setLoading(false);
@@ -151,28 +159,28 @@ export function ChatConversacion({
   }, [chatId, user, chatCollection]);
 
   const enviarMensaje = useCallback(
-    async (customTexto?: string, tipo: 'texto' | 'audio' | 'imagen' = 'texto', audioUrl?: string) => {
+    async (customTexto?: string, tipoMsg: 'texto' | 'audio' | 'imagen' = 'texto', audioUrl?: string) => {
       const mensajeFinal = customTexto || texto;
-      if (!user || (!mensajeFinal.trim() && tipo === 'texto') || !chatId || enviando) return;
+      if (!user || (!mensajeFinal.trim() && tipoMsg === 'texto') || !chatId || enviando) return;
 
-      if (tipo === 'texto' && !customTexto) setTexto('');
+      if (tipoMsg === 'texto' && !customTexto) setTexto('');
       setEnviando(true);
       try {
         const payload: Record<string, any> = {
           senderUid: user.uid,
           senderNombre: user.nombre,
-          texto: tipo === 'audio' ? '🎤 [Nota de voz]' : mensajeFinal.trim(),
-          tipo,
+          texto: tipoMsg === 'audio' ? '🎤 [Nota de voz]' : mensajeFinal.trim(),
+          tipo: tipoMsg,
           leido: false,
           createdAt: serverTimestamp(),
         };
-        if (tipo === 'audio' && audioUrl) {
+        if (tipoMsg === 'audio' && audioUrl) {
           payload.audioUrl = audioUrl;
         }
         await addDoc(collection(db, chatCollection, chatId, 'mensajes'), payload);
-      } catch (e: any) {
+      } catch {
         if (mountedRef.current) {
-          Alert.alert('Error', 'No se pudo enviar el mensaje. Revisa tu conexión.');
+          mostrarAlerta('Error', 'No se pudo enviar el mensaje. Revisa tu conexión.');
         }
       } finally {
         if (mountedRef.current) setEnviando(false);
@@ -213,7 +221,7 @@ export function ChatConversacion({
       });
     } catch (e: any) {
       if (mountedRef.current) {
-        Alert.alert('Error', e?.message ?? 'No se pudo subir la imagen.');
+        mostrarAlerta('Error', e?.message ?? 'No se pudo subir la imagen.');
       }
     } finally {
       if (mountedRef.current) setEnviandoImagen(false);
@@ -259,11 +267,16 @@ export function ChatConversacion({
             onPress={() => audio.reproducirAudio(item.audioUrl!, item.id)}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}
           >
-            <View style={{
-              width: 32, height: 32, borderRadius: 16,
-              backgroundColor: esMio ? 'rgba(255,255,255,0.25)' : '#059669',
-              justifyContent: 'center', alignItems: 'center',
-            }}>
+            <View
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                backgroundColor: esMio ? 'rgba(255,255,255,0.25)' : '#059669',
+                justifyContent: 'center',
+                alignItems: 'center',
+              }}
+            >
               {estaReproduciendo ? (
                 <Pause color="#fff" size={16} />
               ) : (
@@ -315,8 +328,13 @@ export function ChatConversacion({
     '❓ ¿Aún disponible?',
   ];
 
+  const webContainerStyle =
+    Platform.OS === 'web'
+      ? ({ height: '100dvh', maxHeight: '100dvh', overflow: 'hidden' } as any)
+      : { flex: 1 };
+
   return (
-    <View style={{ flex: 1, backgroundColor: '#111827' }}>
+    <View style={[{ backgroundColor: '#111827' }, webContainerStyle]}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable onPress={() => router.back()} style={styles.backBtn}>
@@ -360,6 +378,7 @@ export function ChatConversacion({
       {pestaActiva === 'mensajes' || !mostrarMapa ? (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          enabled={Platform.OS !== 'web'}
           style={styles.bottomPanel}
         >
           <FlatList
@@ -381,7 +400,8 @@ export function ChatConversacion({
             <View style={styles.grabacionBar}>
               <View style={styles.grabacionDot} />
               <Text style={styles.grabacionTexto}>
-                Grabando... {Math.floor(audio.duracionSeg / 60)}:{String(audio.duracionSeg % 60).padStart(2, '0')}
+                Grabando... {Math.floor(audio.duracionSeg / 60)}:
+                {String(audio.duracionSeg % 60).padStart(2, '0')}
               </Text>
               <Pressable onPress={cancelarGrabacion} style={styles.cancelarBtn}>
                 <Trash2 color="#fff" size={16} />
@@ -406,7 +426,11 @@ export function ChatConversacion({
 
           <View style={styles.inputRow}>
             <Pressable onPress={enviarImagen} disabled={enviandoImagen} style={styles.cameraBtn}>
-              {enviandoImagen ? <ActivityIndicator color="#fff" size={18} /> : <Camera color="#fff" size={20} />}
+              {enviandoImagen ? (
+                <ActivityIndicator color="#fff" size={18} />
+              ) : (
+                <Camera color="#fff" size={20} />
+              )}
             </Pressable>
 
             <Pressable
@@ -426,6 +450,11 @@ export function ChatConversacion({
             <TextInput
               value={texto}
               onChangeText={setTexto}
+              onFocus={() => {
+                setTimeout(() => {
+                  flatListRef.current?.scrollToEnd({ animated: true });
+                }, 200);
+              }}
               placeholder="Escribe un mensaje..."
               placeholderTextColor="#9ca3af"
               style={styles.textInput}
@@ -452,9 +481,17 @@ export function ChatConversacion({
       )}
 
       {/* Visor de imagen */}
-      <Modal visible={!!modalImagen} transparent animationType="fade" onRequestClose={() => setModalImagen(null)}>
+      <Modal
+        visible={!!modalImagen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalImagen(null)}
+      >
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.9)', justifyContent: 'center', alignItems: 'center' }}>
-          <Pressable onPress={() => setModalImagen(null)} style={{ position: 'absolute', top: 50, right: 20, zIndex: 10 }}>
+          <Pressable
+            onPress={() => setModalImagen(null)}
+            style={{ position: 'absolute', top: 50, right: 20, zIndex: 10 }}
+          >
             <X color="#fff" size={28} />
           </Pressable>
           {modalImagen && (
@@ -468,87 +505,163 @@ export function ChatConversacion({
 
 const styles = StyleSheet.create({
   loadingContainer: {
-    flex: 1, justifyContent: 'center', alignItems: 'center',
-    backgroundColor: '#111827', padding: 24,
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#111827',
+    padding: 24,
   },
   errorBtn: {
-    marginTop: 16, backgroundColor: '#059669',
-    paddingHorizontal: 24, paddingVertical: 12, borderRadius: 12,
+    marginTop: 16,
+    backgroundColor: '#059669',
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 12,
   },
   header: {
-    flexDirection: 'row', alignItems: 'center',
-    backgroundColor: '#fff', paddingTop: 50, paddingHorizontal: 12,
-    paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: '#e5e7eb',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    paddingTop: Platform.OS === 'web' ? 14 : 50,
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e7eb',
   },
   backBtn: {
-    width: 34, height: 34, borderRadius: 17,
-    backgroundColor: '#f3f4f6', justifyContent: 'center', alignItems: 'center',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#f3f4f6',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   tabsBar: {
-    flexDirection: 'row', backgroundColor: '#1f2937',
-    paddingHorizontal: 12, paddingVertical: 6, gap: 8,
+    flexDirection: 'row',
+    backgroundColor: '#1f2937',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 8,
   },
   tab: {
-    flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
-    gap: 6, paddingVertical: 10, borderRadius: 12,
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
     backgroundColor: 'transparent',
   },
   tabActivo: { backgroundColor: '#059669' },
   tabText: { fontSize: 13, fontWeight: '700', color: '#6b7280' },
   tabTextActivo: { color: '#fff' },
   bottomPanel: {
-    flex: 1, backgroundColor: '#fff',
+    flex: 1,
+    backgroundColor: '#fff',
+    minHeight: 0,
   },
   bubble: { maxWidth: '75%', padding: 8, borderRadius: 12, marginBottom: 4 },
   bubbleMio: { alignSelf: 'flex-end', backgroundColor: '#059669' },
   bubbleOtro: { alignSelf: 'flex-start', backgroundColor: '#f3f4f6' },
   grabacionBar: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: '#ef4444', paddingHorizontal: 12, paddingVertical: 8,
-    marginHorizontal: 12, borderRadius: 12, marginBottom: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#ef4444',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginHorizontal: 12,
+    borderRadius: 12,
+    marginBottom: 4,
   },
   grabacionDot: {
-    width: 10, height: 10, borderRadius: 5, backgroundColor: '#fff',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#fff',
   },
   grabacionTexto: {
-    flex: 1, color: '#fff', fontWeight: '700', fontSize: 13,
+    flex: 1,
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 13,
   },
   cancelarBtn: {
     padding: 4,
   },
   quickScroll: { paddingHorizontal: 12, maxHeight: 30, marginVertical: 4 },
-  quickChip: { backgroundColor: '#d1fae5', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, marginRight: 6, height: 24 },
+  quickChip: {
+    backgroundColor: '#d1fae5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    marginRight: 6,
+    height: 24,
+  },
   inputRow: {
-    flexDirection: 'row', paddingHorizontal: 10, paddingVertical: 10,
-    gap: 8, borderTopWidth: 1, borderTopColor: '#f3f4f6',
-    alignItems: 'center', backgroundColor: '#fff',
+    flexDirection: 'row',
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#f3f4f6',
+    alignItems: 'center',
+    backgroundColor: '#fff',
   },
   cameraBtn: {
-    backgroundColor: '#0284c7', width: 44, height: 44, borderRadius: 22,
-    justifyContent: 'center', alignItems: 'center',
+    backgroundColor: '#0284c7',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   micBtn: {
-    backgroundColor: '#059669', width: 44, height: 44, borderRadius: 22,
-    justifyContent: 'center', alignItems: 'center',
+    backgroundColor: '#059669',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   micBtnGrabando: {
     backgroundColor: '#ef4444',
   },
   textInput: {
-    flex: 1, backgroundColor: '#f9fafb', borderRadius: 22,
-    paddingHorizontal: 16, height: 44, borderWidth: 1, borderColor: '#e5e7eb',
-    fontSize: 14, color: '#111827',
+    flex: 1,
+    backgroundColor: '#f9fafb',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    height: 44,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    fontSize: 14,
+    color: '#111827',
   },
   sendBtn: {
-    backgroundColor: '#059669', width: 44, height: 44, borderRadius: 22,
-    justifyContent: 'center', alignItems: 'center',
+    backgroundColor: '#059669',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   mapaInfo: {
-    position: 'absolute', bottom: 40, left: 20, right: 20,
-    backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 14, padding: 16,
-    alignItems: 'center', gap: 8,
+    position: 'absolute',
+    bottom: 40,
+    left: 20,
+    right: 20,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    borderRadius: 14,
+    padding: 16,
+    alignItems: 'center',
+    gap: 8,
   },
   mapaInfoText: {
-    fontSize: 13, color: '#374151', textAlign: 'center', fontWeight: '600',
+    fontSize: 13,
+    color: '#374151',
+    textAlign: 'center',
+    fontWeight: '600',
   },
 });

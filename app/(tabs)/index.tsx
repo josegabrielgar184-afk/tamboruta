@@ -94,6 +94,7 @@ const DESTINOS_FRECUENTES = [
   { id: 'cp2', nombre: 'CP2', lat: -5.037, lng: -80.334, tarifa: 3 },
   { id: 'vallecito', nombre: 'Vallecito', lat: -5.026, lng: -80.326, tarifa: 7 },
   { id: 'sanjuan', nombre: 'Valle de San Juan', lat: -5.005, lng: -80.308, tarifa: 8 },
+  { id: 'yoque', nombre: 'Yoque Yupanqui', lat: -4.992, lng: -80.298, tarifa: 15 },
   { id: 'cp4', nombre: 'CP4 Bajo', lat: -4.996, lng: -80.301, tarifa: 8 },
   { id: 'cp11', nombre: 'CP11', lat: -4.989, lng: -80.295, tarifa: 9 },
   { id: 'cp12', nombre: 'CP12', lat: -4.982, lng: -80.288, tarifa: 9 },
@@ -157,6 +158,27 @@ const GUIA_CONTENIDO = {
     },
   ],
 };
+
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'No', style: 'cancel' },
+      { text: 'Sí, continuar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
 
 function getPesoPlanChofer(plan?: string): number {
   const p = (plan || 'plata').toLowerCase();
@@ -226,6 +248,38 @@ async function obtenerNombreLugar(lat: number, lng: number): Promise<string> {
   return 'Punto marcado en mapa (Tambogrande)';
 }
 
+async function geocodificarTextoDestino(textoDestino: string): Promise<Coordenada | null> {
+  const limpio = textoDestino.trim().toLowerCase();
+  if (!limpio) return null;
+
+  for (const d of DESTINOS_FRECUENTES) {
+    const nom = d.nombre.toLowerCase();
+    if (limpio.includes(nom) || nom.includes(limpio)) {
+      return { latitude: d.lat, longitude: d.lng };
+    }
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const q = encodeURIComponent(`${textoDestino.trim()}, Tambogrande, Piura, Peru`);
+    const resp = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${q}&limit=1`, {
+      headers: { 'User-Agent': 'TamboRutaApp/1.0' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = await resp.json();
+    if (Array.isArray(data) && data[0]?.lat && data[0]?.lon) {
+      return {
+        latitude: parseFloat(data[0].lat),
+        longitude: parseFloat(data[0].lon),
+      };
+    }
+  } catch {}
+
+  return null;
+}
+
 export default function RutasScreen() {
   const storeUser = useAuthStore((s: any) => s.user);
   const uid = storeUser?.uid || auth.currentUser?.uid;
@@ -280,6 +334,7 @@ export default function RutasScreen() {
   const [timeoutActivo, setTimeoutActivo] = useState(false);
   const [aceptandoId, setAceptandoId] = useState<string | null>(null);
   const [buscandoNombreLugar, setBuscandoNombreLugar] = useState(false);
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
 
   const [origenTexto, setOrigenTexto] = useState('');
   const [destino, setDestino] = useState('');
@@ -450,7 +505,7 @@ export default function RutasScreen() {
     if (!encuesta) return;
     if (encuesta.tipo === 'abierta') {
       if (!respuestaEncuestaAbierta.trim()) {
-        Alert.alert('Escribe tu respuesta', 'Comparte tu opinión antes de enviar.');
+        mostrarAlerta('Escribe tu respuesta', 'Comparte tu opinión antes de enviar.');
         return;
       }
       try {
@@ -462,13 +517,13 @@ export default function RutasScreen() {
         await AsyncStorage.setItem(`encuesta_no_mostrar_${encuesta.id}`, 'true');
         setModalEncuesta(false);
         reproducir('exito');
-        Alert.alert('¡Gracias por opinar!', 'Tu respuesta ayuda a mejorar TamboRuta.');
+        mostrarAlerta('¡Gracias por opinar!', 'Tu respuesta ayuda a mejorar TamboRuta.');
       } catch {
         setModalEncuesta(false);
       }
     } else {
       if (!opcionEncuestaSel) {
-        Alert.alert('Elige una opción', 'Selecciona una alternativa antes de enviar.');
+        mostrarAlerta('Elige una opción', 'Selecciona una alternativa antes de enviar.');
         return;
       }
       try {
@@ -480,7 +535,7 @@ export default function RutasScreen() {
         await AsyncStorage.setItem(`encuesta_no_mostrar_${encuesta.id}`, 'true');
         setModalEncuesta(false);
         reproducir('exito');
-        Alert.alert('¡Gracias por opinar!', 'Tu voto ayuda a mejorar TamboRuta.');
+        mostrarAlerta('¡Gracias por opinar!', 'Tu voto ayuda a mejorar TamboRuta.');
       } catch {
         setModalEncuesta(false);
       }
@@ -489,7 +544,7 @@ export default function RutasScreen() {
 
   const enviarSoporte = async () => {
     if (!mensajeSupervisor.trim()) {
-      Alert.alert('Escribe tu consulta', 'Detalla en qué podemos ayudarte antes de enviar.');
+      mostrarAlerta('Escribe tu consulta', 'Detalla en qué podemos ayudarte antes de enviar.');
       return;
     }
     await addDoc(collection(db, 'soporte_supervisor'), {
@@ -501,7 +556,7 @@ export default function RutasScreen() {
     });
     setMensajeSupervisor('');
     setModalAyuda(false);
-    Alert.alert('Enviado al Supervisor', 'Hemos recibido tu consulta y te responderemos pronto.');
+    mostrarAlerta('Enviado al Supervisor', 'Hemos recibido tu consulta y te responderemos pronto.');
   };
 
   const distanciaKm =
@@ -546,7 +601,7 @@ export default function RutasScreen() {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted') {
           if (!silencioso) {
-            Alert.alert(
+            mostrarAlerta(
               'Permiso GPS',
               'Activa la ubicación de tu celular para enviar tus coordenadas al chofer.'
             );
@@ -574,7 +629,7 @@ export default function RutasScreen() {
           });
           setOrigenTexto(perfil?.caserio || 'Ubicación GPS activa');
         } else if (!silencioso) {
-          Alert.alert('GPS débil', 'No se pudo leer el satélite aún. Intenta de nuevo.');
+          mostrarAlerta('GPS débil', 'No se pudo leer el satélite aún. Intenta de nuevo.');
         }
         setUbicando(false);
       }
@@ -757,26 +812,31 @@ export default function RutasScreen() {
     setBuscandoNombreLugar(false);
   };
 
-  const crearSolicitud = () => {
+  const crearSolicitud = async () => {
     if (!uid) {
-      Alert.alert('Sesión expirada', 'Por favor cierra la app y vuelve a entrar.');
+      mostrarAlerta('Sesión expirada', 'Por favor cierra la app y vuelve a entrar.');
       return;
     }
 
     if (perfil?.bloqueadoHasta && perfil.bloqueadoHasta > Date.now()) {
-      Alert.alert('Cuenta bloqueada', 'Tienes una suspensión por cancelaciones reiteradas.');
+      mostrarAlerta('Cuenta bloqueada', 'Tienes una suspensión por cancelaciones reiteradas.');
       return;
     }
     if (!destino.trim() || destino === 'Buscando nombre del lugar...' || !precio) {
-      Alert.alert('Faltan datos', 'Escribe a dónde vas o márcalo en el mapa.');
+      mostrarAlerta('Faltan datos', 'Escribe a dónde vas o márcalo en el mapa.');
       return;
     }
 
+    const destinoTextoLimpio = destino.trim();
+    const origenTextoLimpio = origenTexto.trim();
+    const referenciaLimpia = referencia.trim();
+    const precioNum = Number(precio);
     const origenFinal = origen || {
       latitude: ZONA_DEFAULT.latitude,
       longitude: ZONA_DEFAULT.longitude,
     };
-    const destinoFinal = destinoCoord || null;
+
+    let destinoFinal = destinoCoord;
 
     setModalNuevo(false);
     setOrigenTexto('');
@@ -789,64 +849,73 @@ export default function RutasScreen() {
     setOrigen(null);
     setDestinoCoord(null);
 
+    if (!destinoFinal) {
+      destinoFinal = await geocodificarTextoDestino(destinoTextoLimpio);
+    }
+
     addDoc(collection(db, 'solicitudes'), {
       clienteUid: uid,
       clienteNombre: perfil?.nombre || storeUser?.nombre || 'Pasajero',
-      caserio: origenTexto.trim() || perfil?.caserio || storeUser?.caserio || 'CP3',
+      caserio: origenTextoLimpio || perfil?.caserio || storeUser?.caserio || 'CP3',
       origen: origenFinal,
       origenCoords: { latitude: origenFinal.latitude, longitude: origenFinal.longitude },
       origenLat: origenFinal.latitude,
       origenLng: origenFinal.longitude,
-      destino: destino.trim(),
+      destino: destinoTextoLimpio,
       destinoCoords: destinoFinal
         ? { latitude: destinoFinal.latitude, longitude: destinoFinal.longitude }
         : null,
       destinoLat: destinoFinal?.latitude ?? null,
       destinoLng: destinoFinal?.longitude ?? null,
-      referencia: referencia.trim(),
+      referencia: referenciaLimpia,
       esMandado,
       modalidad: esMandado ? 'mandado' : modalidadViaje,
       cupos: esMandado ? 1 : cantidadPasajeros,
-      precio: Number(precio),
-      precioOferta: Number(precio),
+      precio: precioNum,
+      precioOferta: precioNum,
       estado: 'abierta',
       creadoTimestamp: Date.now(),
       createdAt: serverTimestamp(),
     }).catch(() => {
-      Alert.alert('Aviso', 'Tu solicitud se enviará en cuanto tengas conexión.');
+      mostrarAlerta('Aviso', 'Tu solicitud se enviará en cuanto tengas conexión.');
     });
   };
 
-  const eliminarSolicitud = async (solId: string) => {
-    Alert.alert('Cancelar solicitud', '¿Deseas cancelar esta búsqueda? Quedará en auditoría.', [
-      { text: 'No', style: 'cancel' },
-      {
-        text: 'Sí, cancelar',
-        style: 'destructive',
-        onPress: () => {
-          updateDoc(doc(db, 'solicitudes', solId), {
+  const eliminarSolicitud = (solId: string) => {
+    if (eliminandoId === solId) return;
+    confirmarAccion(
+      'Cancelar solicitud',
+      '¿Deseas eliminar y cancelar esta solicitud de viaje?',
+      async () => {
+        setEliminandoId(solId);
+        try {
+          await updateDoc(doc(db, 'solicitudes', solId), {
             estado: 'cancelada',
             canceladoPor: uid || 'cliente',
             fechaCancelacion: serverTimestamp(),
-          }).catch(() => {});
-        },
-      },
-    ]);
+          });
+        } catch {
+          mostrarAlerta('Error', 'No se pudo cancelar la solicitud. Revisa tu conexión.');
+        } finally {
+          setEliminandoId(null);
+        }
+      }
+    );
   };
 
   const enviarContraofertaChofer = () => {
     if (!uid || !modalContraofertar) return;
     if (cuentaEnRevision) {
-      Alert.alert('Cuenta en revisión', 'Estamos verificando tu documentación.');
+      mostrarAlerta('Cuenta en revisión', 'Estamos verificando tu documentación.');
       return;
     }
     if (membresiaVencida) {
-      Alert.alert('Cuenta pausada', 'Renueva tu plan para enviar contraofertas.');
+      mostrarAlerta('Cuenta pausada', 'Renueva tu plan para enviar contraofertas.');
       return;
     }
     const monto = Number(precioContraoferta);
     if (!monto || monto < 2) {
-      Alert.alert('Monto inválido', 'Ingresa una tarifa válida en soles.');
+      mostrarAlerta('Monto inválido', 'Ingresa una tarifa válida en soles.');
       return;
     }
 
@@ -864,21 +933,21 @@ export default function RutasScreen() {
       createdAt: serverTimestamp(),
     })
       .then(() => {
-        Alert.alert('Oferta enviada', 'El pasajero recibió tu propuesta.');
+        mostrarAlerta('Oferta enviada', 'El pasajero recibió tu propuesta.');
       })
       .catch(() => {
-        Alert.alert('Aviso', 'La oferta se enviará cuando recuperes conexión.');
+        mostrarAlerta('Aviso', 'La oferta se enviará cuando recuperes conexión.');
       });
   };
 
   const aceptarSolicitudDirecto = async (sol: Solicitud) => {
     if (!uid || aceptandoId) return;
     if (cuentaEnRevision) {
-      Alert.alert('Cuenta en revisión', 'Estamos verificando tu documentación.');
+      mostrarAlerta('Cuenta en revisión', 'Estamos verificando tu documentación.');
       return;
     }
     if (membresiaVencida) {
-      Alert.alert('Cuenta pausada', 'Renueva tu plan para aceptar carreras.');
+      mostrarAlerta('Cuenta pausada', 'Renueva tu plan para aceptar carreras.');
       return;
     }
 
@@ -961,7 +1030,7 @@ export default function RutasScreen() {
 
       router.push(`/viaje/${chatId}` as any);
     } catch (e: any) {
-      Alert.alert('Aviso', e?.message ?? 'No se pudo procesar.');
+      mostrarAlerta('Aviso', e?.message ?? 'No se pudo procesar.');
     } finally {
       setAceptandoId(null);
     }
@@ -1043,7 +1112,7 @@ export default function RutasScreen() {
       setModalOfertas(null);
       router.push(`/viaje/${resultado}` as any);
     } catch (e: any) {
-      Alert.alert('Aviso', e?.message ?? 'No se pudo procesar.');
+      mostrarAlerta('Aviso', e?.message ?? 'No se pudo procesar.');
     } finally {
       setTimeoutActivo(false);
     }
@@ -1065,7 +1134,7 @@ export default function RutasScreen() {
           justifyContent: 'space-between',
           alignItems: 'center',
           paddingHorizontal: 20,
-          paddingTop: 54,
+          paddingTop: Platform.OS === 'web' ? 16 : 54,
           paddingBottom: 10,
         }}
       >
@@ -1382,16 +1451,27 @@ export default function RutasScreen() {
                   </View>
                 </View>
 
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <Text style={{ fontSize: 18, fontWeight: '800', color: '#059669' }}>
                     S/ {monto}
                   </Text>
                   {item.clienteUid === uid && (
                     <Pressable
                       onPress={() => eliminarSolicitud(item.id)}
-                      style={{ backgroundColor: '#fee2e2', padding: 5, borderRadius: 8 }}
+                      disabled={eliminandoId === item.id}
+                      style={{
+                        backgroundColor: '#fee2e2',
+                        padding: 8,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: '#fecaca',
+                      }}
                     >
-                      <Trash2 color="#ef4444" size={15} />
+                      {eliminandoId === item.id ? (
+                        <ActivityIndicator size="small" color="#ef4444" />
+                      ) : (
+                        <Trash2 color="#ef4444" size={16} />
+                      )}
                     </Pressable>
                   )}
                 </View>
@@ -1448,20 +1528,38 @@ export default function RutasScreen() {
                   </View>
                 </View>
               ) : esClienteOtienda && item.clienteUid === uid ? (
-                <Pressable
-                  onPress={() => setModalOfertas(item)}
-                  style={{
-                    backgroundColor: '#059669',
-                    paddingVertical: 9,
-                    borderRadius: 10,
-                    alignItems: 'center',
-                    marginTop: 8,
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
-                    Ver contraofertas
-                  </Text>
-                </Pressable>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <Pressable
+                    onPress={() => setModalOfertas(item)}
+                    style={{
+                      flex: 2,
+                      backgroundColor: '#059669',
+                      paddingVertical: 9,
+                      borderRadius: 10,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
+                      Ver contraofertas
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => eliminarSolicitud(item.id)}
+                    style={{
+                      flex: 1,
+                      backgroundColor: '#fef2f2',
+                      paddingVertical: 9,
+                      borderRadius: 10,
+                      alignItems: 'center',
+                      borderWidth: 1,
+                      borderColor: '#fecaca',
+                    }}
+                  >
+                    <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>
+                      Eliminar
+                    </Text>
+                  </Pressable>
+                </View>
               ) : (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 }}>
                   <Tag color="#9ca3af" size={13} />
@@ -1509,6 +1607,7 @@ export default function RutasScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}
         >
           <View
@@ -1912,7 +2011,7 @@ export default function RutasScreen() {
           <View
             style={{
               backgroundColor: '#fff',
-              paddingTop: 48,
+              paddingTop: Platform.OS === 'web' ? 16 : 48,
               paddingBottom: 12,
               paddingHorizontal: 16,
               flexDirection: 'row',
@@ -2134,6 +2233,7 @@ export default function RutasScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' }}
         >
           <View

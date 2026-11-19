@@ -56,6 +56,75 @@ const ZONA_DEFAULT = {
   longitudeDelta: 0.02,
 };
 
+const DESTINOS_VIAJE = [
+  { nombre: 'Tambogrande Centro', lat: -5.0561, lng: -80.3472 },
+  { nombre: 'Mercado Central', lat: -5.0546, lng: -80.3452 },
+  { nombre: 'CP3 / Sector Cólera', lat: -5.0185, lng: -80.319 },
+  { nombre: 'CP3 Paradero', lat: -5.021, lng: -80.3215 },
+  { nombre: 'Hualtaco', lat: -5.029, lng: -80.328 },
+  { nombre: 'CP2', lat: -5.037, lng: -80.334 },
+  { nombre: 'Vallecito', lat: -5.026, lng: -80.326 },
+  { nombre: 'Valle de San Juan', lat: -5.005, lng: -80.308 },
+  { nombre: 'Yoque Yupanqui', lat: -4.992, lng: -80.298 },
+  { nombre: 'CP4 Bajo', lat: -4.996, lng: -80.301 },
+  { nombre: 'CP11', lat: -4.989, lng: -80.295 },
+  { nombre: 'CP12', lat: -4.982, lng: -80.288 },
+];
+
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'No', style: 'cancel' },
+      { text: 'Sí, cancelar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
+
+async function resolverDestinoTexto(textoDestino?: string): Promise<Coordenada | null> {
+  if (!textoDestino) return null;
+  const limpio = textoDestino.trim().toLowerCase();
+  if (!limpio) return null;
+
+  for (const d of DESTINOS_VIAJE) {
+    const nom = d.nombre.toLowerCase();
+    if (limpio.includes(nom) || nom.includes(limpio)) {
+      return { latitude: d.lat, longitude: d.lng };
+    }
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const q = encodeURIComponent(`${textoDestino.trim()}, Tambogrande, Piura, Peru`);
+    const resp = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${q}&limit=1`, {
+      headers: { 'User-Agent': 'TamboRutaApp/1.0' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = await resp.json();
+    if (Array.isArray(data) && data[0]?.lat && data[0]?.lon) {
+      return {
+        latitude: parseFloat(data[0].lat),
+        longitude: parseFloat(data[0].lon),
+      };
+    }
+  } catch {}
+
+  return null;
+}
+
 function contieneNumeroOContacto(texto: string): boolean {
   const limpio = texto.toLowerCase();
   if (/\d{6,}/.test(limpio.replace(/[\s.-]/g, ''))) return true;
@@ -70,7 +139,7 @@ function contieneNumeroOContacto(texto: string): boolean {
 
 function detenerVoz() {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const SpeechMod = require('expo-speech');
     SpeechMod?.stop?.();
   } catch {}
@@ -110,12 +179,14 @@ export default function ViajeChatScreen() {
   const inputRef = useRef<any>(null);
   const mountedRef = useRef(true);
   const saliendoRef = useRef(false);
+  const destinoResueltoRef = useRef(false);
 
   const esChofer = user?.rol === 'chofer';
 
   useEffect(() => {
     mountedRef.current = true;
     saliendoRef.current = false;
+    destinoResueltoRef.current = false;
     if (chatId) {
       AsyncStorage.getItem(`viaje_offline_${chatId}`).then((raw) => {
         if (raw) {
@@ -139,7 +210,7 @@ export default function ViajeChatScreen() {
       return;
     }
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const SpeechMod = require('expo-speech');
       setLeyendoId(msg.id);
       const limpio = msg.texto
@@ -154,13 +225,13 @@ export default function ViajeChatScreen() {
       });
     } catch {
       setLeyendoId(null);
-      Alert.alert('Aviso', 'Lectura de voz no disponible en este dispositivo.');
+      mostrarAlerta('Aviso', 'Lectura de voz no disponible en este dispositivo.');
     }
   };
 
   const activarDictadoPorVoz = () => {
     inputRef.current?.focus?.();
-    Alert.alert(
+    mostrarAlerta(
       'Hablar para escribir',
       'Toca el ícono de micrófono 🎤 en tu teclado (arriba de las letras) y habla; tu voz se convertirá en texto filtrado automáticamente.'
     );
@@ -233,6 +304,13 @@ export default function ViajeChatScreen() {
           }
           if (data.destinoLat && data.destinoLng) {
             setDestino({ latitude: data.destinoLat, longitude: data.destinoLng });
+          } else if (data.destino && !destinoResueltoRef.current) {
+            destinoResueltoRef.current = true;
+            resolverDestinoTexto(data.destino).then((coord) => {
+              if (coord && mountedRef.current) {
+                setDestino(coord);
+              }
+            });
           }
           if (data.choferLat && data.choferLng) {
             setChoferPos({ latitude: data.choferLat, longitude: data.choferLng });
@@ -242,7 +320,7 @@ export default function ViajeChatScreen() {
             saliendoRef.current = true;
             router.replace('/(tabs)');
             setTimeout(() => {
-              Alert.alert('Viaje cancelado', 'La ruta fue cancelada y volviste al inicio.');
+              mostrarAlerta('Viaje cancelado', 'La ruta fue cancelada y volviste al inicio.');
             }, 250);
           }
         }
@@ -298,8 +376,8 @@ export default function ViajeChatScreen() {
       if (!user || !mensajeFinal.trim() || !chatId || enviando) return;
 
       if (contieneNumeroOContacto(mensajeFinal)) {
-        Alert.alert(
-          'Seguridad Rutas Express',
+        mostrarAlerta(
+          'Seguridad TamboRuta',
           'Por seguridad, no compartas números de teléfono ni enlaces. Coordina solo el punto de encuentro.'
         );
         return;
@@ -318,7 +396,7 @@ export default function ViajeChatScreen() {
         });
       } catch {
         if (mountedRef.current) {
-          Alert.alert('Sin conexión', 'Revisa tu señal para enviar mensajes.');
+          mostrarAlerta('Sin conexión', 'Revisa tu señal para enviar mensajes.');
         }
       } finally {
         if (mountedRef.current) setEnviando(false);
@@ -337,14 +415,14 @@ export default function ViajeChatScreen() {
       await enviarMensaje('🛵 Pasajero a bordo — Rumbo al destino');
       setVistaMapaCompleto(true);
     } catch {
-      Alert.alert('Aviso', 'No se pudo actualizar el estado.');
+      mostrarAlerta('Aviso', 'No se pudo actualizar el estado.');
     }
   };
 
   const compartirViajeWhatsApp = () => {
     const info = chatData as any;
     const msg =
-      `🛡️ *Viaje seguro en Rutas Express*\n` +
+      `🛡️ *Viaje seguro en TamboRuta*\n` +
       `Chofer: ${info?.choferNombre || 'Verificado'}\n` +
       `Placa: ${info?.choferPlaca || 'Verificada'} (${info?.choferModelo || 'Mototaxi'} ${info?.choferColor || ''})\n` +
       `Desde: ${info?.origen || 'Punto de recojo'}\n` +
@@ -363,66 +441,61 @@ export default function ViajeChatScreen() {
       setModalOferta(false);
       setNuevoPrecio('');
     } catch {
-      Alert.alert('Error', 'No se pudo actualizar la tarifa.');
+      mostrarAlerta('Error', 'No se pudo actualizar la tarifa.');
     }
   };
 
-  const cancelarViaje = async () => {
+  const cancelarViaje = () => {
     if (!chatId) return;
-    Alert.alert('Cancelar viaje', '¿Seguro que deseas cancelar? El registro quedará guardado.', [
-      { text: 'No', style: 'cancel' },
-      {
-        text: 'Sí, cancelar',
-        style: 'destructive',
-        onPress: async () => {
-          saliendoRef.current = true;
-          const solId = (chatData as any)?.solicitudId;
-          try {
-            await updateDoc(doc(db, 'chats', chatId), {
-              estado: 'cancelado',
-              canceladoPor: user?.uid || 'usuario',
-              canceladoEn: serverTimestamp(),
-            });
+    confirmarAccion(
+      'Cancelar viaje',
+      '¿Seguro que deseas cancelar este viaje? El registro quedará guardado.',
+      async () => {
+        saliendoRef.current = true;
+        const solId = (chatData as any)?.solicitudId;
+        try {
+          await updateDoc(doc(db, 'chats', chatId), {
+            estado: 'cancelado',
+            canceladoPor: user?.uid || 'usuario',
+            canceladoEn: serverTimestamp(),
+          });
 
-            if (solId) {
-              if (esChofer) {
-                await updateDoc(doc(db, 'solicitudes', solId), {
-                  estado: 'abierta',
-                  choferUid: null,
-                  choferNombre: null,
-                }).catch(() => {});
-              } else {
-                await updateDoc(doc(db, 'solicitudes', solId), {
-                  estado: 'cancelada',
-                  canceladoPor: user?.uid || 'cliente',
-                  fechaCancelacion: serverTimestamp(),
-                }).catch(() => {});
-              }
+          if (solId) {
+            if (esChofer) {
+              await updateDoc(doc(db, 'solicitudes', solId), {
+                estado: 'abierta',
+                choferUid: null,
+                choferNombre: null,
+              }).catch(() => {});
+            } else {
+              await updateDoc(doc(db, 'solicitudes', solId), {
+                estado: 'cancelada',
+                canceladoPor: user?.uid || 'cliente',
+                fechaCancelacion: serverTimestamp(),
+              }).catch(() => {});
             }
-          } catch {}
-          router.replace('/(tabs)');
-        },
-      },
-    ]);
+          }
+        } catch {}
+        router.replace('/(tabs)');
+      }
+    );
   };
 
-  // Abre el Modal Obligatorio de Calificación antes de finalizar
   const iniciarFinalizarViaje = () => {
     setModalCalificar(true);
   };
 
-  // Ejecuta el final de viaje y envía calificación
   const confirmarFinalizarViaje = async () => {
     if (!chatId) return;
     saliendoRef.current = true;
     setModalCalificar(false);
-    
+
     const monto = Number((chatData as any)?.precioAcordado ?? (chatData as any)?.precio ?? 0);
     const info = chatData as any;
-    
+
     try {
       const chatRef = doc(db, 'chats', chatId);
-      
+
       await Promise.race([
         updateDoc(chatRef, {
           estado: 'finalizado',
@@ -439,7 +512,6 @@ export default function ViajeChatScreen() {
         }).catch(() => {});
       }
 
-      // Si el chofer califica al pasajero, sumar estrellas al uid del cliente (o viceversa)
       const targetUid = esChofer ? info?.clienteUid : info?.choferUid;
       if (targetUid) {
         await updateDoc(doc(db, 'usuarios', targetUid), {
@@ -453,7 +525,7 @@ export default function ViajeChatScreen() {
         texto: `🏁 Viaje completado y calificado con ${estrellas} estrellas • Chat cerrado`,
         createdAt: serverTimestamp(),
       });
-      
+
       router.replace('/(tabs)');
     } catch {
       await AsyncStorage.setItem(
@@ -467,7 +539,7 @@ export default function ViajeChatScreen() {
           finalizadoEn: Date.now(),
         })
       );
-      Alert.alert(
+      mostrarAlerta(
         'Finalizado sin señal',
         'El cierre y la calificación quedaron guardados en tu teléfono. Se sincronizará al volver la cobertura.'
       );
@@ -492,9 +564,9 @@ export default function ViajeChatScreen() {
       });
       setModalReporte(false);
       setMotivoReporte('');
-      Alert.alert('Reporte enviado', 'El administrador revisará la evidencia del viaje.');
+      mostrarAlerta('Reporte enviado', 'El administrador revisará la evidencia del viaje.');
     } catch {
-      Alert.alert('Error', 'No se pudo enviar el reporte.');
+      mostrarAlerta('Error', 'No se pudo enviar el reporte.');
     }
   };
 
@@ -562,8 +634,13 @@ export default function ViajeChatScreen() {
     );
   };
 
+  const webContainerStyle =
+    Platform.OS === 'web'
+      ? ({ height: '100dvh', maxHeight: '100dvh', overflow: 'hidden' } as any)
+      : { flex: 1 };
+
   return (
-    <View style={{ flex: 1, backgroundColor: '#111827' }}>
+    <View style={[{ backgroundColor: '#111827' }, webContainerStyle]}>
       {/* Header con info del viaje */}
       <View style={styles.topNavCard}>
         <Pressable onPress={() => router.replace('/(tabs)' as any)} style={styles.backBtn}>
@@ -631,6 +708,7 @@ export default function ViajeChatScreen() {
       {!vistaMapaCompleto && (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          enabled={Platform.OS !== 'web'}
           style={styles.bottomPanel}
         >
           <View style={styles.actionsRow}>
@@ -707,6 +785,11 @@ export default function ViajeChatScreen() {
                   ref={inputRef}
                   value={texto}
                   onChangeText={setTexto}
+                  onFocus={() => {
+                    setTimeout(() => {
+                      flatListRef.current?.scrollToEnd({ animated: true });
+                    }, 200);
+                  }}
                   placeholder="Escribe o usa el micrófono del teclado..."
                   placeholderTextColor="#9ca3af"
                   style={styles.textInput}
@@ -821,7 +904,7 @@ export default function ViajeChatScreen() {
             <Text style={{ fontSize: 14, color: '#4b5563', textAlign: 'center', marginBottom: 20 }}>
               ¿Qué tal fue la atención de {nombreContraparte}? Tu calificación es anónima.
             </Text>
-            
+
             <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 12, marginBottom: 24 }}>
               {[1, 2, 3, 4, 5].map((num) => (
                 <Pressable key={num} onPress={() => setEstrellas(num)}>
@@ -848,14 +931,13 @@ export default function ViajeChatScreen() {
                 Confirmar y Cerrar
               </Text>
             </Pressable>
-            
+
             <Pressable onPress={() => setModalCalificar(false)} style={{ marginTop: 16, alignItems: 'center' }}>
               <Text style={{ color: '#6b7280', fontWeight: '700' }}>Cancelar</Text>
             </Pressable>
           </View>
         </View>
       </Modal>
-
     </View>
   );
 }
@@ -865,7 +947,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#fff',
-    paddingTop: 50,
+    paddingTop: Platform.OS === 'web' ? 14 : 50,
     paddingHorizontal: 12,
     paddingBottom: 10,
     borderBottomWidth: 1,
@@ -931,6 +1013,7 @@ const styles = StyleSheet.create({
   bottomPanel: {
     flex: 1,
     backgroundColor: '#fff',
+    minHeight: 0,
   },
   actionsRow: {
     flexDirection: 'row',

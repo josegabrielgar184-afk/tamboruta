@@ -85,6 +85,27 @@ const CATEGORIAS_PRODUCTO: string[] = [
 
 const tienePrecio = (p: Producto) => p.precio != null && p.precio > 0;
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Sí, eliminar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
+
 function getLimitePorPlan(plan?: string): number {
   if (plan === 'premium') return 999;
   if (plan === 'oro') return 40;
@@ -244,14 +265,14 @@ export default function TiendaScreen() {
 
   const abrirModalPublicarProducto = () => {
     if (membresiaVencida) {
-      Alert.alert(
+      mostrarAlerta(
         'Membresía pausada',
         'Tus productos siguen guardados, pero debes renovar tu plan en Perfil para agregar nuevos.'
       );
       return;
     }
     if (misProductosCount >= limiteProductos) {
-      Alert.alert(
+      mostrarAlerta(
         'Límite de tu rango alcanzado',
         `Tu plan ${planActual.toUpperCase()} permite hasta ${limiteProductos} productos activos. Mejora tu rango en Perfil para publicar más.`
       );
@@ -262,18 +283,18 @@ export default function TiendaScreen() {
 
   const abrirModalFlash = () => {
     if (membresiaVencida) {
-      Alert.alert('Membresía pausada', 'Renueva tu membresía en Perfil para usar el Modo Flash.');
+      mostrarAlerta('Membresía pausada', 'Renueva tu membresía en Perfil para usar el Modo Flash.');
       return;
     }
     if (misProductos.length === 0) {
-      Alert.alert(
+      mostrarAlerta(
         'Sin productos',
         'Primero publica al menos un producto en tu catálogo para poder destacarlo en Modo Flash.'
       );
       return;
     }
     if (flashActivosCount >= 8) {
-      Alert.alert('Cupos Flash llenos', 'Ya hay 8 ofertas Flash activas hoy en la app.');
+      mostrarAlerta('Cupos Flash llenos', 'Ya hay 8 ofertas Flash activas hoy en la app.');
       return;
     }
     setProductoFlashSel(misProductos[0]);
@@ -295,7 +316,7 @@ export default function TiendaScreen() {
         setVoucherFlashUri(result.assets[0].uri);
       }
     } catch {
-      Alert.alert('Error', 'No se pudo cargar la captura del Yape.');
+      mostrarAlerta('Error', 'No se pudo cargar la captura del Yape.');
     }
   };
 
@@ -306,7 +327,7 @@ export default function TiendaScreen() {
 
     if (!usaCupoGratis) {
       if (!titularFlash.trim() || opFlash.trim().length < 3 || !voucherFlashUri) {
-        Alert.alert(
+        mostrarAlerta(
           'Faltan datos del pago',
           'Yapea S/ 3.00 a la cuenta mostrada arriba, escribe tu nombre, los últimos dígitos y sube la captura.'
         );
@@ -325,7 +346,7 @@ export default function TiendaScreen() {
           flashGratisMes: Math.max(0, cuposFlashGratis - 1),
         });
         setModalFlash(false);
-        Alert.alert(
+        mostrarAlerta(
           '⚡ ¡Modo Flash Activado!',
           `Tu producto "${productoFlashSel.nombre}" ya está brillando arriba por 24 horas usando tu beneficio ${planActual.toUpperCase()}.`
         );
@@ -351,13 +372,13 @@ export default function TiendaScreen() {
           createdAt: serverTimestamp(),
         });
         setModalFlash(false);
-        Alert.alert(
+        mostrarAlerta(
           'Solicitud Flash Enviada',
           'Tu voucher de S/ 3.00 fue enviado al Administrador. Apenas lo apruebe aparecerá en el carrusel Flash por 24h.'
         );
       }
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo procesar el Modo Flash.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo procesar el Modo Flash.');
     } finally {
       setEnviandoFlash(false);
     }
@@ -380,7 +401,7 @@ export default function TiendaScreen() {
         setNuevaImagenUrl(url);
       }
     } catch {
-      Alert.alert('Error', 'No se pudo subir la imagen del producto.');
+      mostrarAlerta('Error', 'No se pudo subir la imagen del producto.');
     } finally {
       setSubiendoFoto(false);
     }
@@ -389,7 +410,7 @@ export default function TiendaScreen() {
   const guardarNuevoProducto = async () => {
     if (!uid || procesandoReserva) return;
     if (!nuevoNombre.trim()) {
-      Alert.alert('Falta el nombre', 'Escribe el nombre del producto.');
+      mostrarAlerta('Falta el nombre', 'Escribe el nombre del producto.');
       return;
     }
 
@@ -419,9 +440,9 @@ export default function TiendaScreen() {
       setNuevoStock('10');
       setNuevaDescripcion('');
       setNuevaImagenUrl('');
-      Alert.alert('Publicado', 'Tu producto ya aparece en el catálogo de Tienda.');
+      mostrarAlerta('Publicado', 'Tu producto ya aparece en el catálogo de Tienda.');
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo guardar el producto.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo guardar el producto.');
     } finally {
       setProcesandoReserva(false);
     }
@@ -431,18 +452,18 @@ export default function TiendaScreen() {
     if (!uid || !modalReserva || procesandoReserva) return;
     const cant = Number(cantidadReserva);
     if (!cant || cant <= 0) {
-      Alert.alert('Cantidad inválida', 'Ingresa una cantidad válida.');
+      mostrarAlerta('Cantidad inválida', 'Ingresa una cantidad válida.');
       return;
     }
     if (!dniReserva.trim() || dniReserva.trim().length !== 8) {
-      Alert.alert(
+      mostrarAlerta(
         'DNI obligatorio',
         'Ingresa un número de DNI válido de 8 dígitos para confirmar tu reserva.'
       );
       return;
     }
     if (!caserioReserva.trim()) {
-      Alert.alert('Caserío obligatorio', 'Escribe tu sector o caserío (Ej: San Martín CP3).');
+      mostrarAlerta('Caserío obligatorio', 'Escribe tu sector o caserío (Ej: San Martín CP3).');
       return;
     }
 
@@ -463,7 +484,7 @@ export default function TiendaScreen() {
         createdAt: serverTimestamp(),
       });
       reproducir('exito');
-      Alert.alert(
+      mostrarAlerta(
         'Pedido registrado',
         'Tu pedido llegó a la lista digital de la tienda. Revisa el chat para coordinar el recojo o delivery.'
       );
@@ -473,7 +494,7 @@ export default function TiendaScreen() {
       setCaserioReserva('');
       setNotaReserva('');
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo procesar la reserva.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo procesar la reserva.');
     } finally {
       setProcesandoReserva(false);
     }
@@ -498,31 +519,28 @@ export default function TiendaScreen() {
         stock: Number(editStock),
         descripcion: editDescripcion.trim(),
       });
-      Alert.alert('Actualizado', 'Tu producto ha sido modificado.');
+      mostrarAlerta('Actualizado', 'Tu producto ha sido modificado.');
       setModalEditar(null);
     } catch {
-      Alert.alert('Error', 'No se pudo actualizar el producto.');
+      mostrarAlerta('Error', 'No se pudo actualizar el producto.');
     } finally {
       setProcesandoReserva(false);
     }
   };
 
-  const eliminarProducto = async (prodId: string) => {
-    Alert.alert('Eliminar producto', '¿Estás seguro de borrar este producto de la tienda?', [
-      { text: 'Cancelar', style: 'cancel' },
-      {
-        text: 'Sí, eliminar',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteDoc(doc(db, 'productos', prodId));
-            Alert.alert('Eliminado', 'El producto fue retirado.');
-          } catch {
-            Alert.alert('Error', 'No se pudo eliminar.');
-          }
-        },
-      },
-    ]);
+  const eliminarProducto = (prodId: string) => {
+    confirmarAccion(
+      'Eliminar producto',
+      '¿Estás seguro de borrar este producto de la tienda?',
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'productos', prodId));
+          mostrarAlerta('Eliminado', 'El producto fue retirado.');
+        } catch {
+          mostrarAlerta('Error', 'No se pudo eliminar.');
+        }
+      }
+    );
   };
 
   const contactarVendedor = async (prod: Producto) => {
@@ -553,7 +571,7 @@ export default function TiendaScreen() {
       });
       router.push(`/chat/tienda/${chatRef.id}` as any);
     } catch {
-      Alert.alert('Error', 'No se pudo abrir el chat con la tienda.');
+      mostrarAlerta('Error', 'No se pudo abrir el chat con la tienda.');
     }
   };
 
@@ -645,7 +663,7 @@ export default function TiendaScreen() {
             <Pressable
               onPress={() => {
                 if (!localAbierto) {
-                  Alert.alert(
+                  mostrarAlerta(
                     'Local Cerrado',
                     'Esta tienda está cerrada en este momento. Puedes dejarles un mensaje en el chat.'
                   );
@@ -676,7 +694,7 @@ export default function TiendaScreen() {
           justifyContent: 'space-between',
           alignItems: 'center',
           paddingHorizontal: 20,
-          paddingTop: 56,
+          paddingTop: Platform.OS === 'web' ? 16 : 56,
           paddingBottom: 10,
         }}
       >
@@ -994,7 +1012,7 @@ export default function TiendaScreen() {
                             <Pressable
                               onPress={() => {
                                 if (!localAbierto) {
-                                  Alert.alert('Local Cerrado', 'Esta tienda está cerrada ahora.');
+                                  mostrarAlerta('Local Cerrado', 'Esta tienda está cerrada ahora.');
                                   return;
                                 }
                                 setModalReserva(p);
@@ -1072,6 +1090,7 @@ export default function TiendaScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' }}
         >
           <ScrollView
@@ -1186,7 +1205,7 @@ export default function TiendaScreen() {
                     >
                       <QrCode color="#6b21a8" size={28} />
                       <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }}>
-                        QR Oficial Rutas Express
+                        QR Oficial TamboRuta
                       </Text>
                     </View>
                   )}
@@ -1196,7 +1215,7 @@ export default function TiendaScreen() {
                       📱 Yape: {configPagos?.numeroYape || 'Configurando...'}
                     </Text>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: '#4b5563', marginTop: 2 }}>
-                      👤 Titular: {configPagos?.titularYape || 'Administrador Rutas Express'}
+                      👤 Titular: {configPagos?.titularYape || 'Administrador TamboRuta'}
                     </Text>
                   </View>
                 </View>
@@ -1282,6 +1301,7 @@ export default function TiendaScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' }}
         >
           <ScrollView
@@ -1437,6 +1457,7 @@ export default function TiendaScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' }}
         >
           <ScrollView

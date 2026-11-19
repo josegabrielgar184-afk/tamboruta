@@ -31,13 +31,22 @@ export default function RootLayout() {
 
   const [versionOk, setVersionOk] = useState(true);
   const [versionMinima, setVersionMinima] = useState('1.0.0');
-  const [verificandoVersion, setVerificandoVersion] = useState(true);
+  const [forzarEntrada, setForzarEntrada] = useState(false);
 
   useEffect(() => {
     const unsub = init();
-    return unsub;
+    // Seguro de arranque: nunca bloquear más de 2.5 segundos si la señal está lenta
+    const timer = setTimeout(() => {
+      setForzarEntrada(true);
+    }, 2500);
+
+    return () => {
+      clearTimeout(timer);
+      if (typeof unsub === 'function') unsub();
+    };
   }, [init]);
 
+  // Verificación de versión en segundo plano sin frenar el inicio de la app
   useEffect(() => {
     (async () => {
       try {
@@ -49,17 +58,15 @@ export default function RootLayout() {
             setVersionOk(false);
           }
         }
-      } catch {
-        // si no hay config, permitir
-      } finally {
-        setVerificandoVersion(false);
-      }
+      } catch {}
     })();
   }, []);
 
-  // Guardia automático de sesión (destraba el cierre de sesión)
+  const listoParaEntrar = inicializado || forzarEntrada;
+
+  // Guardia automático de sesión
   useEffect(() => {
-    if (!inicializado || verificandoVersion) return;
+    if (!listoParaEntrar) return;
     const enAuth = segments[0] === '(auth)';
 
     if (!user && !enAuth) {
@@ -67,13 +74,13 @@ export default function RootLayout() {
     } else if (user && enAuth) {
       router.replace('/(tabs)');
     }
-  }, [user, inicializado, verificandoVersion, segments]);
+  }, [user, listoParaEntrar, segments]);
 
-  if (!inicializado || verificandoVersion) {
+  if (!listoParaEntrar) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f9fafb' }}>
         <ActivityIndicator size="large" color="#059669" />
-        <Text style={{ marginTop: 12, color: '#4b5563' }}>Iniciando Rutas Express...</Text>
+        <Text style={{ marginTop: 12, color: '#4b5563', fontWeight: '600' }}>Iniciando TamboRuta...</Text>
       </View>
     );
   }

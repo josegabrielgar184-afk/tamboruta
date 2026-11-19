@@ -10,6 +10,7 @@ import {
   TextInput,
   Image,
   Switch,
+  Platform,
 } from "react-native";
 import {
   addDoc,
@@ -95,7 +96,20 @@ const PLANES_MEMBRESIA = [
   },
 ];
 
-async function leerVoucherConIA(uri: string, titularManual: string, opManual: string, montoEsperado: number) {
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === "web") {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+async function leerVoucherConIA(
+  uri: string,
+  titularManual: string,
+  opManual: string,
+  montoEsperado: number
+) {
   try {
     const respImg = await fetch(uri);
     const blob = await respImg.blob();
@@ -123,7 +137,8 @@ async function leerVoucherConIA(uri: string, titularManual: string, opManual: st
     clearTimeout(timer);
 
     const ocrJson = await ocrResp.json();
-    const textoLeido: string = ocrJson?.ParsedResults?.[0]?.ParsedText?.replace(/\s+/g, " ").trim() || "";
+    const textoLeido: string =
+      ocrJson?.ParsedResults?.[0]?.ParsedText?.replace(/\s+/g, " ").trim() || "";
 
     if (textoLeido.length > 5) {
       const matchOp = textoLeido.match(/\b\d{5,10}\b/g);
@@ -167,16 +182,16 @@ export default function PerfilScreen() {
 
   const [perfil, setPerfil] = useState<any>(null);
   const [adminVisible, setAdminVisible] = useState(false);
-  const [tabAdmin, setTabAdmin] = useState<"membresias" | "flash" | "usuarios" | "qr">("membresias");
+  const [tabAdmin, setTabAdmin] = useState<"membresias" | "flash" | "usuarios" | "qr">(
+    "membresias"
+  );
   const [configPagos, setConfigPagos] = useState<any>(null);
 
-  // Configurar QR Yape del Super Admin
   const [adminNumeroYape, setAdminNumeroYape] = useState("");
   const [adminTitularYape, setAdminTitularYape] = useState("");
   const [adminQrUri, setAdminQrUri] = useState<string | null>(null);
   const [guardandoQr, setGuardandoQr] = useState(false);
 
-  // Postulación a Chofer (Verificación de Titularidad y Seguridad estilo InDrive)
   const [modalPostularChofer, setModalPostularChofer] = useState(false);
   const [dniChofer, setDniChofer] = useState("");
   const [placaChofer, setPlacaChofer] = useState("");
@@ -187,13 +202,11 @@ export default function PerfilScreen() {
   const [aceptaDeclaracionChofer, setAceptaDeclaracionChofer] = useState(false);
   const [enviandoPostulacion, setEnviandoPostulacion] = useState(false);
 
-  // Abrir Tienda
   const [modalAbrirTienda, setModalAbrirTienda] = useState(false);
   const [nombreNegocioNuevo, setNombreNegocioNuevo] = useState("");
   const [rubroNegocioNuevo, setRubroNegocioNuevo] = useState("Bodegas");
   const [referenciaNegocioNueva, setReferenciaNegocioNueva] = useState("");
 
-  // Estados rápidos de Tienda (Abierto/Cerrado y Referencia)
   const [referenciaEdit, setReferenciaEdit] = useState("");
   const [guardandoRef, setGuardandoRef] = useState(false);
 
@@ -316,7 +329,10 @@ export default function PerfilScreen() {
     (u: any) => u.rol === "chofer" && u.estadoVerificacion === "pendiente"
   );
 
-  const elegirImagen = async (setter: (uri: string) => void, aspect: [number, number] = [4, 3]) => {
+  const elegirImagen = async (
+    setter: (uri: string) => void,
+    aspect: [number, number] = [4, 3]
+  ) => {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
@@ -328,29 +344,32 @@ export default function PerfilScreen() {
         setter(result.assets[0].uri);
       }
     } catch {
-      Alert.alert("Error", "No se pudo abrir la galería.");
+      mostrarAlerta("Error", "No se pudo abrir la galería.");
     }
   };
 
   const enviarPostulacionChofer = async () => {
     if (!uid || enviandoPostulacion) return;
     if (dniChofer.trim().length !== 8) {
-      Alert.alert("DNI inválido", "Ingresa tu número de DNI de 8 dígitos para confirmar titularidad.");
+      mostrarAlerta(
+        "DNI inválido",
+        "Ingresa tu número de DNI de 8 dígitos para confirmar titularidad."
+      );
       return;
     }
     if (!placaChofer.trim() || !modeloChofer.trim()) {
-      Alert.alert("Faltan datos", "Escribe la placa y el modelo de tu vehículo.");
+      mostrarAlerta("Faltan datos", "Escribe la placa y el modelo de tu vehículo.");
       return;
     }
     if (!fotoDniUri || !fotoPlacaUri) {
-      Alert.alert(
+      mostrarAlerta(
         "Verificación requerida",
         "Sube la foto de tu DNI y la foto de tu vehículo con placa visible para confirmar titularidad y seguridad del viaje."
       );
       return;
     }
     if (!aceptaDeclaracionChofer) {
-      Alert.alert(
+      mostrarAlerta(
         "Declaración requerida",
         "Confirma que eres titular/conductor autorizado y aceptas operar de forma independiente."
       );
@@ -380,12 +399,12 @@ export default function PerfilScreen() {
       });
 
       setModalPostularChofer(false);
-      Alert.alert(
+      mostrarAlerta(
         "Verificación Enviada",
         "Validaremos que eres el titular de la unidad para activar tu sello de Chofer Verificado con 15 días gratis."
       );
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo enviar tu verificación.");
+      mostrarAlerta("Error", e?.message || "No se pudo enviar tu verificación.");
     } finally {
       setEnviandoPostulacion(false);
     }
@@ -394,7 +413,7 @@ export default function PerfilScreen() {
   const activarNuevaTienda = async () => {
     if (!uid || enviandoPostulacion) return;
     if (!nombreNegocioNuevo.trim()) {
-      Alert.alert("Falta el nombre", "Escribe el nombre de tu tienda o negocio.");
+      mostrarAlerta("Falta el nombre", "Escribe el nombre de tu tienda o negocio.");
       return;
     }
     setEnviandoPostulacion(true);
@@ -412,12 +431,12 @@ export default function PerfilScreen() {
         fechaVencimiento: Date.now() + diasGratis * 24 * 60 * 60 * 1000,
       });
       setModalAbrirTienda(false);
-      Alert.alert(
+      mostrarAlerta(
         "¡Tienda Activada!",
         "Ya tienes 15 días gratis en Plan Plata para subir tus productos y recibir pedidos."
       );
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo activar tu tienda.");
+      mostrarAlerta("Error", e?.message || "No se pudo activar tu tienda.");
     } finally {
       setEnviandoPostulacion(false);
     }
@@ -430,9 +449,12 @@ export default function PerfilScreen() {
         estadoMembresia: "activa",
         fechaVencimiento: Date.now() + 15 * 24 * 60 * 60 * 1000,
       });
-      Alert.alert("Titularidad Verificada", `${chofer.nombre} ya tiene el sello Verificado y 15 días gratis.`);
+      mostrarAlerta(
+        "Titularidad Verificada",
+        `${chofer.nombre} ya tiene el sello Verificado y 15 días gratis.`
+      );
     } catch {
-      Alert.alert("Error", "No se pudo verificar.");
+      mostrarAlerta("Error", "No se pudo verificar.");
     }
   };
 
@@ -440,7 +462,7 @@ export default function PerfilScreen() {
     if (!esSuperAdmin) return;
     const nuevoEstado = !u.esAyudante;
     await updateDoc(doc(db, "usuarios", u.id), { esAyudante: nuevoEstado }).catch(() => {});
-    Alert.alert(
+    mostrarAlerta(
       nuevoEstado ? "Ayudante Designado" : "Permiso Retirado",
       nuevoEstado
         ? `${u.nombre} ahora puede ayudarte a revisar pagos y choferes (sin acceso a tu QR Yape).`
@@ -451,7 +473,7 @@ export default function PerfilScreen() {
   const guardarConfiguracionQrAdmin = async () => {
     if (!esSuperAdmin) return;
     if (!adminNumeroYape.trim() || !adminTitularYape.trim() || !adminQrUri) {
-      Alert.alert("Faltan datos", "Sube tu imagen QR, escribe tu número Yape y tu nombre completo.");
+      mostrarAlerta("Faltan datos", "Sube tu imagen QR, escribe tu número Yape y tu nombre completo.");
       return;
     }
     setGuardandoQr(true);
@@ -471,9 +493,9 @@ export default function PerfilScreen() {
         },
         { merge: true }
       );
-      Alert.alert("QR Yape Guardado", "Ahora todos los usuarios verán tu QR y tus datos al pagar.");
+      mostrarAlerta("QR Yape Guardado", "Ahora todos los usuarios verán tu QR y tus datos al pagar.");
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo guardar el QR.");
+      mostrarAlerta("Error", e?.message || "No se pudo guardar el QR.");
     } finally {
       setGuardandoQr(false);
     }
@@ -484,7 +506,7 @@ export default function PerfilScreen() {
     try {
       await updateDoc(doc(db, "usuarios", uid), { tiendaAbierta: nuevoEstado });
     } catch {
-      Alert.alert("Error", "No se pudo cambiar el estado del local.");
+      mostrarAlerta("Error", "No se pudo cambiar el estado del local.");
     }
   };
 
@@ -495,9 +517,9 @@ export default function PerfilScreen() {
       await updateDoc(doc(db, "usuarios", uid), {
         referenciaTienda: referenciaEdit.trim(),
       });
-      Alert.alert("Guardado", "Punto de referencia actualizado para clientes y choferes.");
+      mostrarAlerta("Guardado", "Punto de referencia actualizado para clientes y choferes.");
     } catch {
-      Alert.alert("Error", "No se pudo guardar la referencia.");
+      mostrarAlerta("Error", "No se pudo guardar la referencia.");
     } finally {
       setGuardandoRef(false);
     }
@@ -506,14 +528,22 @@ export default function PerfilScreen() {
   const enviarComprobanteMembresia = async () => {
     if (!uid || !planSeleccionado) return;
     if (!titularYape.trim() || codigoOperacion.trim().length < 3 || !voucherUri) {
-      Alert.alert("Faltan datos", "Escribe el nombre del titular, los últimos dígitos y adjunta la foto.");
+      mostrarAlerta(
+        "Faltan datos",
+        "Escribe el nombre del titular, los últimos dígitos y adjunta la foto."
+      );
       return;
     }
     setEnviandoPago(true);
     try {
       const [voucherUrl, iaAnalisis] = await Promise.all([
         subirImagenStorage(voucherUri, `vouchers_membresia/${uid}/${Date.now()}.jpg`),
-        leerVoucherConIA(voucherUri, titularYape.trim(), codigoOperacion.trim(), planSeleccionado.precio),
+        leerVoucherConIA(
+          voucherUri,
+          titularYape.trim(),
+          codigoOperacion.trim(),
+          planSeleccionado.precio
+        ),
       ]);
       await addDoc(collection(db, "solicitudes_membresia"), {
         uid,
@@ -540,9 +570,9 @@ export default function PerfilScreen() {
       setTitularYape("");
       setCodigoOperacion("");
       setVoucherUri(null);
-      Alert.alert("Comprobante enviado", "La IA leyó tu voucher y notificó al Admin.");
+      mostrarAlerta("Comprobante enviado", "La IA leyó tu voucher y notificó al Admin.");
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo enviar el comprobante.");
+      mostrarAlerta("Error", e?.message || "No se pudo enviar el comprobante.");
     } finally {
       setEnviandoPago(false);
     }
@@ -573,7 +603,8 @@ export default function PerfilScreen() {
           : Date.now();
       const diasSumar = Number(sol.dias || 30);
       const planNuevo = sol.plan || "plata";
-      const { limiteProductos, prioridadSegundos, flashGratisMes } = calcularParametrosPlan(planNuevo);
+      const { limiteProductos, prioridadSegundos, flashGratisMes } =
+        calcularParametrosPlan(planNuevo);
 
       await updateDoc(doc(db, "usuarios", sol.uid), {
         estadoMembresia: "activa",
@@ -593,9 +624,9 @@ export default function PerfilScreen() {
         aprobadoPor: uid,
         aprobadoEn: serverTimestamp(),
       });
-      Alert.alert("Activada", `Se activó ${sol.planNombre} (+${diasSumar} días).`);
+      mostrarAlerta("Activada", `Se activó ${sol.planNombre} (+${diasSumar} días).`);
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo aprobar.");
+      mostrarAlerta("Error", e?.message || "No se pudo aprobar.");
     }
   };
 
@@ -623,9 +654,9 @@ export default function PerfilScreen() {
         }).catch(() => {});
       }
       await eliminarArchivoStorage(item.voucherUrl);
-      Alert.alert("Publicado", "El anuncio Flash ya está visible por 24 horas en Tienda.");
+      mostrarAlerta("Publicado", "El anuncio Flash ya está visible por 24 horas en Tienda.");
     } catch (e: any) {
-      Alert.alert("Error", e?.message || "No se pudo aprobar el anuncio.");
+      mostrarAlerta("Error", e?.message || "No se pudo aprobar el anuncio.");
     }
   };
 
@@ -655,9 +686,9 @@ export default function PerfilScreen() {
         fechaVencimiento: baseFecha + dias * 24 * 60 * 60 * 1000,
         pagoPendiente: false,
       });
-      Alert.alert("Actualizado", `Plan ${plan.toUpperCase()} (+${dias} días) asignado.`);
+      mostrarAlerta("Actualizado", `Plan ${plan.toUpperCase()} (+${dias} días) asignado.`);
     } catch (error: any) {
-      Alert.alert("Error", error?.message || "No se pudo activar.");
+      mostrarAlerta("Error", error?.message || "No se pudo activar.");
     }
   };
 
@@ -729,10 +760,9 @@ export default function PerfilScreen() {
           </View>
         </View>
 
-        {/* Opciones para Usuario Normal: Postular a Chofer o Abrir Tienda */}
         {esUsuarioNormal && (
           <View style={styles.infoCard}>
-            <Text style={styles.sectionTitle}>¿Quieres trabajar o vender en Rutas Express?</Text>
+            <Text style={styles.sectionTitle}>¿Quieres trabajar o vender en TamboRuta?</Text>
             <Text style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
               Activa tu perfil comercial y empieza con 15 días gratis de prueba tecnológica:
             </Text>
@@ -900,7 +930,7 @@ export default function PerfilScreen() {
         </Pressable>
       </ScrollView>
 
-      {/* Modal Verificación de Titularidad y Seguridad del Viaje (Estilo InDrive) */}
+      {/* Modal Verificación de Titularidad y Seguridad del Viaje */}
       <Modal
         visible={modalPostularChofer}
         transparent
@@ -1090,7 +1120,7 @@ export default function PerfilScreen() {
         </View>
       </Modal>
 
-      {/* Modal Enviar Pago Yape: PASO 1 (QR y Nombre del Dueño) -> PASO 2 (Datos del Cliente) */}
+      {/* Modal Enviar Pago Yape */}
       <Modal
         visible={!!planSeleccionado}
         transparent
@@ -1125,7 +1155,7 @@ export default function PerfilScreen() {
                 <View style={{ padding: 16, backgroundColor: "#fff", borderRadius: 10, alignItems: "center" }}>
                   <QrCode color="#6b21a8" size={32} />
                   <Text style={{ fontSize: 12, color: "#6b7280", marginTop: 4 }}>
-                    QR Oficial Rutas Express
+                    QR Oficial TamboRuta
                   </Text>
                 </View>
               )}
@@ -1135,7 +1165,7 @@ export default function PerfilScreen() {
                   📱 Yape: {configPagos?.numeroYape || "Configurando número..."}
                 </Text>
                 <Text style={{ fontSize: 13, fontWeight: "700", color: "#4b5563", marginTop: 2 }}>
-                  👤 Titular: {configPagos?.titularYape || "Administrador Rutas Express"}
+                  👤 Titular: {configPagos?.titularYape || "Administrador TamboRuta"}
                 </Text>
               </View>
             </View>
@@ -1515,7 +1545,9 @@ export default function PerfilScreen() {
                           style={styles.activateBtn}
                           onPress={() => aprobarChoferVerificado(ch)}
                         >
-                          <Text style={styles.activateBtnText}>✓ Verificar Titularidad (15 días gratis)</Text>
+                          <Text style={styles.activateBtnText}>
+                            ✓ Verificar Titularidad (15 días gratis)
+                          </Text>
                         </Pressable>
                       </View>
                     ))}
@@ -1595,10 +1627,14 @@ export default function PerfilScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#f9fafb" },
-  scrollContent: { padding: 20, paddingTop: 64, paddingBottom: 110 },
+  scrollContent: {
+    padding: 20,
+    paddingTop: Platform.OS === "web" ? 20 : 64,
+    paddingBottom: 110,
+  },
   adminFab: {
     position: "absolute",
-    top: 48,
+    top: Platform.OS === "web" ? 16 : 48,
     right: 16,
     zIndex: 20,
     backgroundColor: "#111827",
@@ -1739,7 +1775,11 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   modalActionBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: "center" },
-  modalContainer: { flex: 1, backgroundColor: "#f9fafb", paddingTop: 48 },
+  modalContainer: {
+    flex: 1,
+    backgroundColor: "#f9fafb",
+    paddingTop: Platform.OS === "web" ? 16 : 48,
+  },
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",

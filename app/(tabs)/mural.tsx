@@ -58,6 +58,27 @@ const PALETA_WHATSAPP = [
   { nombre: '#4f46e5', fondo: '#eef2ff', borde: '#c7d2fe' },
 ];
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
+function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
+      onConfirm();
+    }
+  } else {
+    Alert.alert(titulo, mensaje, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Sí, borrar', style: 'destructive', onPress: onConfirm },
+    ]);
+  }
+}
+
 function getColorPorUsuario(uidStr: string) {
   let hash = 0;
   for (let i = 0; i < uidStr.length; i++) {
@@ -264,7 +285,7 @@ export default function MuralScreen() {
         setFotoUri(url);
       }
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo subir la imagen.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo subir la imagen.');
     } finally {
       setSubiendoFoto(false);
     }
@@ -274,7 +295,7 @@ export default function MuralScreen() {
     if (!uid) return;
 
     if (miPublicacionActiva) {
-      Alert.alert(
+      mostrarAlerta(
         'Ya tienes un aviso activo',
         'Solo puedes mantener 1 aviso activo a la vez. Marca el anterior como "Ya lo resolví" si deseas publicar otro.'
       );
@@ -282,13 +303,13 @@ export default function MuralScreen() {
     }
 
     if (!descNueva.trim()) {
-      Alert.alert('Faltan datos', 'Escribe el detalle de tu aviso.');
+      mostrarAlerta('Faltan datos', 'Escribe el detalle de tu aviso.');
       return;
     }
 
     const checkTexto = contieneTextoProhibido(descNueva);
     if (!checkTexto.valido) {
-      Alert.alert('Aviso Bloqueado por Seguridad', checkTexto.razon);
+      mostrarAlerta('Aviso Bloqueado por Seguridad', checkTexto.razon);
       return;
     }
 
@@ -315,36 +336,29 @@ export default function MuralScreen() {
         expiraEn: Date.now() + horas * 60 * 60 * 1000,
         createdAt: serverTimestamp(),
       });
-      Alert.alert(
+      mostrarAlerta(
         'Publicado',
         `Tu aviso ya está visible en el Mural por ${duracionDias === 1 ? '24 horas (1 día)' : '48 horas (2 días)'}.`
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'No se pudo publicar.');
+      mostrarAlerta('Error', e?.message ?? 'No se pudo publicar.');
     }
   };
 
   const eliminarPublicacion = (pubId: string, esPorModeracion = false) => {
-    Alert.alert(
+    confirmarAccion(
       esPorModeracion ? 'Eliminar aviso (Moderación)' : 'Cerrar aviso',
       esPorModeracion
         ? '¿Eliminar esta publicación del Mural por moderación?'
         : '¿Ya resolviste este aviso y deseas borrarlo del mural?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Sí, borrar',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteDoc(doc(db, 'mural', pubId));
-              if (pubComentarios?.id === pubId) setPubComentarios(null);
-            } catch {
-              Alert.alert('Error', 'No se pudo eliminar.');
-            }
-          },
-        },
-      ]
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'mural', pubId));
+          if (pubComentarios?.id === pubId) setPubComentarios(null);
+        } catch {
+          mostrarAlerta('Error', 'No se pudo eliminar.');
+        }
+      }
     );
   };
 
@@ -355,7 +369,7 @@ export default function MuralScreen() {
 
     const check = contieneTextoProhibido(textoLimpio);
     if (!check.valido) {
-      Alert.alert('Comentario Bloqueado', check.razon);
+      mostrarAlerta('Comentario Bloqueado', check.razon);
       return;
     }
 
@@ -371,7 +385,7 @@ export default function MuralScreen() {
       });
       reproducir('exito');
     } catch {
-      Alert.alert('Error', 'No se pudo enviar el comentario.');
+      mostrarAlerta('Error', 'No se pudo enviar el comentario.');
     } finally {
       setEnviandoComentario(false);
     }
@@ -382,7 +396,7 @@ export default function MuralScreen() {
     try {
       await deleteDoc(doc(db, 'mural', pubComentarios.id, 'comentarios', comentarioId));
     } catch {
-      Alert.alert('Error', 'No se pudo borrar el comentario.');
+      mostrarAlerta('Error', 'No se pudo borrar el comentario.');
     }
   };
 
@@ -400,7 +414,7 @@ export default function MuralScreen() {
           justifyContent: 'space-between',
           alignItems: 'center',
           paddingHorizontal: 20,
-          paddingTop: 54,
+          paddingTop: Platform.OS === 'web' ? 16 : 54,
           paddingBottom: 12,
         }}
       >
@@ -660,6 +674,7 @@ export default function MuralScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}
         >
           <ScrollView
@@ -846,6 +861,7 @@ export default function MuralScreen() {
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          enabled={Platform.OS !== 'web'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' }}
         >
           <View
@@ -892,7 +908,14 @@ export default function MuralScreen() {
               {comentarios.length === 0 ? (
                 <View style={{ alignItems: 'center', marginTop: 40 }}>
                   <MessageCircle color="#9ca3af" size={38} />
-                  <Text style={{ color: '#6b7280', marginTop: 10, textAlign: 'center', fontWeight: '600' }}>
+                  <Text
+                    style={{
+                      color: '#6b7280',
+                      marginTop: 10,
+                      textAlign: 'center',
+                      fontWeight: '600',
+                    }}
+                  >
                     Aún no hay comentarios.{'\n'}Sé el primero en responder o consultar aquí.
                   </Text>
                 </View>

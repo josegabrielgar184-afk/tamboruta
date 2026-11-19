@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, Pressable, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { Coordenada } from '@/types';
 
@@ -196,7 +196,6 @@ function buildLeafletHtml(
       if (clave === ultimaClaveRuta && rutaLine) return;
       ultimaClaveRuta = clave;
 
-      // Dibuja línea inmediata mientras consulta la carretera real
       dibujarPolilinea([inicio, fin], color);
 
       var url = 'https://router.project-osrm.org/route/v1/driving/' +
@@ -286,11 +285,15 @@ function buildLeafletHtml(
     ${
       interactivo
         ? `map.on('click', function(e) {
+            var msg = JSON.stringify({
+              type: 'MAP_CLICK',
+              latitude: e.latlng.lat,
+              longitude: e.latlng.lng
+            });
             if (window.ReactNativeWebView) {
-              window.ReactNativeWebView.postMessage(JSON.stringify({
-                latitude: e.latlng.lat,
-                longitude: e.latlng.lng
-              }));
+              window.ReactNativeWebView.postMessage(msg);
+            } else if (window.parent) {
+              window.parent.postMessage(msg, '*');
             }
           });`
         : ''
@@ -298,6 +301,82 @@ function buildLeafletHtml(
   </script>
 </body>
 </html>`;
+}
+
+function MapaWebBridge({
+  html,
+  onLoadEnd,
+  onMessageData,
+  bridgeRef,
+}: {
+  html: string;
+  onLoadEnd: () => void;
+  onMessageData?: (raw: string) => void;
+  bridgeRef: React.MutableRefObject<{ runScript: (fnName: string, arg?: any) => void } | null>;
+}) {
+  const nativeWebRef = useRef<any>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    bridgeRef.current = {
+      runScript: (fnName: string, arg?: any) => {
+        if (Platform.OS === 'web') {
+          try {
+            const win = iframeRef.current?.contentWindow as any;
+            if (win && typeof win[fnName] === 'function') {
+              win[fnName](arg);
+            }
+          } catch {}
+        } else {
+          const serialized = arg !== undefined ? JSON.stringify(arg) : '';
+          nativeWebRef.current?.injectJavaScript(
+            `window.${fnName} && window.${fnName}(${serialized}); true;`
+          );
+        }
+      },
+    };
+  }, [bridgeRef]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !onMessageData) return;
+    const handler = (event: MessageEvent) => {
+      if (typeof event.data === 'string' && event.data.includes('MAP_CLICK')) {
+        onMessageData(event.data);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [onMessageData]);
+
+  if (Platform.OS === 'web') {
+    return (
+      <iframe
+        ref={iframeRef}
+        srcDoc={html}
+        onLoad={onLoadEnd}
+        style={{
+          width: '100%',
+          height: '100%',
+          border: 'none',
+          display: 'block',
+        }}
+        title="Mapa TamboRuta"
+      />
+    );
+  }
+
+  return (
+    <WebView
+      ref={nativeWebRef}
+      source={{ html }}
+      style={styles.webview}
+      onLoadEnd={onLoadEnd}
+      onMessage={(event: any) => onMessageData?.(event.nativeEvent.data)}
+      scrollEnabled={false}
+      javaScriptEnabled
+      domStorageEnabled
+    />
+  );
 }
 
 function SelectorCapa({
@@ -327,7 +406,7 @@ export function MapaZona({
   label: string;
   motos?: MotoCercana[];
 }) {
-  const webRef = useRef<any>(null);
+  const bridgeRef = useRef<{ runScript: (fnName: string, arg?: any) => void } | null>(null);
   const [capa, setCapa] = useState<'satelite' | 'calles'>('satelite');
 
   const centro = esCoordValida({ latitude, longitude })
@@ -340,13 +419,12 @@ export function MapaZona({
   );
 
   const sincronizar = () => {
-    const payload = JSON.stringify({
+    bridgeRef.current?.runScript('actualizarMapa', {
       center: centro,
       origen: centro,
       usarPinOrigen: false,
       motos,
     });
-    webRef.current?.injectJavaScript(`window.actualizarMapa && window.actualizarMapa(${payload}); true;`);
   };
 
   useEffect(() => {
@@ -356,20 +434,12 @@ export function MapaZona({
   const toggleCapa = () => {
     const siguiente = capa === 'satelite' ? 'calles' : 'satelite';
     setCapa(siguiente);
-    webRef.current?.injectJavaScript(`window.cambiarCapa && window.cambiarCapa('${siguiente}'); true;`);
+    bridgeRef.current?.runScript('cambiarCapa', siguiente);
   };
 
   return (
     <View style={styles.wrapper}>
-      <WebView
-        ref={webRef}
-        source={{ html }}
-        style={styles.webview}
-        onLoadEnd={sincronizar}
-        scrollEnabled={false}
-        javaScriptEnabled
-        domStorageEnabled
-      />
+      <MapaWebBridge html={html} onLoadEnd={sincronizar} bridgeRef={bridgeRef} />
       <SelectorCapa capa={capa} onToggle={toggleCapa} />
       <View style={styles.radarPill}>
         <View style={styles.greenDot} />
@@ -398,7 +468,7 @@ export function MapaSelector({
   onPressMiUbicacion?: () => void;
   ubicando?: boolean;
 }) {
-  const webRef = useRef<any>(null);
+  const bridgeRef = useRef<{ runScript: (fnName: string, arg?: any) => void } | null>(null);
   const [capa, setCapa] = useState<'satelite' | 'calles'>('calles');
 
   const centroInicial = esCoordValida(region) ? region : TAMBOGRANDE_DEFAULT;
@@ -418,7 +488,7 @@ export function MapaSelector({
             [dValida.latitude, dValida.longitude],
           ]
         : [];
-    const payload = JSON.stringify({
+    bridgeRef.current?.runScript('actualizarMapa', {
       center: esCoordValida(region) ? region : TAMBOGRANDE_DEFAULT,
       origen: oValida,
       usarPinOrigen: true,
@@ -426,7 +496,6 @@ export function MapaSelector({
       ruta,
       colorRuta: '#10b981',
     });
-    webRef.current?.injectJavaScript(`window.actualizarMapa && window.actualizarMapa(${payload}); true;`);
   };
 
   useEffect(() => {
@@ -436,28 +505,27 @@ export function MapaSelector({
   const toggleCapa = () => {
     const siguiente = capa === 'satelite' ? 'calles' : 'satelite';
     setCapa(siguiente);
-    webRef.current?.injectJavaScript(`window.cambiarCapa && window.cambiarCapa('${siguiente}'); true;`);
+    bridgeRef.current?.runScript('cambiarCapa', siguiente);
+  };
+
+  const handleMessageData = (raw: string) => {
+    try {
+      const coord = JSON.parse(raw);
+      if (typeof coord.latitude === 'number' && typeof coord.longitude === 'number') {
+        const punto = { latitude: coord.latitude, longitude: coord.longitude };
+        onMapPress?.(punto);
+        onSelect?.(punto);
+      }
+    } catch {}
   };
 
   return (
     <View style={styles.wrapper}>
-      <WebView
-        ref={webRef}
-        source={{ html }}
-        style={styles.webview}
+      <MapaWebBridge
+        html={html}
         onLoadEnd={sincronizar}
-        onMessage={(event: any) => {
-          try {
-            const coord = JSON.parse(event.nativeEvent.data);
-            if (typeof coord.latitude === 'number' && typeof coord.longitude === 'number') {
-              const punto = { latitude: coord.latitude, longitude: coord.longitude };
-              onMapPress?.(punto);
-              onSelect?.(punto);
-            }
-          } catch {}
-        }}
-        javaScriptEnabled
-        domStorageEnabled
+        onMessageData={handleMessageData}
+        bridgeRef={bridgeRef}
       />
 
       <SelectorCapa capa={capa} onToggle={toggleCapa} />
@@ -488,7 +556,7 @@ export function MapaViaje({
   choferPos?: Coordenada | null;
   etapa?: 'hacia_cliente' | 'hacia_destino';
 }) {
-  const webRef = useRef<any>(null);
+  const bridgeRef = useRef<{ runScript: (fnName: string, arg?: any) => void } | null>(null);
   const [capa, setCapa] = useState<'satelite' | 'calles'>('calles');
 
   const html = useMemo(
@@ -516,7 +584,7 @@ export function MapaViaje({
       }
     }
 
-    const payload = JSON.stringify({
+    bridgeRef.current?.runScript('actualizarMapa', {
       center: oValida || cValida || dValida || rValida,
       origen: etapa === 'hacia_cliente' ? oValida : null,
       usarPinOrigen: true,
@@ -525,7 +593,6 @@ export function MapaViaje({
       ruta,
       colorRuta: etapa === 'hacia_cliente' ? '#f59e0b' : '#10b981',
     });
-    webRef.current?.injectJavaScript(`window.actualizarMapa && window.actualizarMapa(${payload}); true;`);
   };
 
   useEffect(() => {
@@ -535,19 +602,12 @@ export function MapaViaje({
   const toggleCapa = () => {
     const siguiente = capa === 'satelite' ? 'calles' : 'satelite';
     setCapa(siguiente);
-    webRef.current?.injectJavaScript(`window.cambiarCapa && window.cambiarCapa('${siguiente}'); true;`);
+    bridgeRef.current?.runScript('cambiarCapa', siguiente);
   };
 
   return (
     <View style={styles.wrapper}>
-      <WebView
-        ref={webRef}
-        source={{ html }}
-        style={styles.webview}
-        onLoadEnd={sincronizar}
-        javaScriptEnabled
-        domStorageEnabled
-      />
+      <MapaWebBridge html={html} onLoadEnd={sincronizar} bridgeRef={bridgeRef} />
       <SelectorCapa capa={capa} onToggle={toggleCapa} />
       <Pressable style={styles.topRightBtn} onPress={sincronizar}>
         <Text style={styles.gpsPillText}>⌖ Centrar ruta</Text>
@@ -557,12 +617,13 @@ export function MapaViaje({
 }
 
 const styles = StyleSheet.create({
-  wrapper: { flex: 1, position: 'relative', backgroundColor: '#e5e7eb' },
+  wrapper: { flex: 1, position: 'relative', backgroundColor: '#e5e7eb', overflow: 'hidden' },
   webview: { flex: 1, backgroundColor: 'transparent' },
   layerBtn: {
     position: 'absolute',
     top: 10,
     left: 10,
+    zIndex: 10,
     backgroundColor: 'rgba(17, 24, 39, 0.92)',
     paddingHorizontal: 11,
     paddingVertical: 7,
@@ -576,6 +637,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 10,
     right: 10,
+    zIndex: 10,
     backgroundColor: '#ffffff',
     paddingHorizontal: 11,
     paddingVertical: 7,
@@ -590,6 +652,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 10,
     left: 10,
+    zIndex: 10,
     backgroundColor: 'rgba(255, 255, 255, 0.95)',
     paddingHorizontal: 10,
     paddingVertical: 5,

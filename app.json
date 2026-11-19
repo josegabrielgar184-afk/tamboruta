@@ -47,7 +47,18 @@
     "web": {
       "bundler": "metro",
       "output": "single",
-      "favicon": "./assets/images/favicon.png"
+      "favicon": "./assets/images/favicon.png",
+      "name": "TamboRuta",
+      "shortName": "TamboRuta",
+      "description": "Transporte, colectivos y comercio local en Tambogrande y caseríos.",
+      "themeColor": "#059669",
+      "backgroundColor": "#141416",
+      "display": "standalone",
+      "orientation": "portrait",
+      "startUrl": "/",
+      "scope": "/",
+      "lang": "es-PE",
+      "barStyle": "black-translucent"
     },
     "plugins": [
       "expo-router",
