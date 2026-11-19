@@ -66,6 +66,22 @@ interface Producto {
   createdAt: any;
 }
 
+interface MiPedidoCliente {
+  id: string;
+  productoId: string;
+  productoNombre: string;
+  precioUnitario?: number;
+  tiendaUid: string;
+  clienteUid: string;
+  clienteNombre: string;
+  dniCliente?: string;
+  caserioCliente?: string;
+  cantidad: number;
+  nota?: string;
+  estado: 'pendiente' | 'confirmada' | 'rechazada';
+  createdAt?: any;
+}
+
 const CATEGORIAS: string[] = [
   'Todas',
   'Pollerías',
@@ -84,6 +100,13 @@ const CATEGORIAS_PRODUCTO: string[] = [
 ];
 
 const tienePrecio = (p: Producto) => p.precio != null && Number(p.precio) > 0;
+
+function enmascararDni(dni?: string): string {
+  const limpio = String(dni || '').replace(/\D/g, '');
+  if (!limpio) return '';
+  if (limpio.length <= 4) return `••••${limpio}`;
+  return `••••${limpio.slice(-4)}`;
+}
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -186,6 +209,8 @@ export default function TiendaScreen() {
     esTienda && (!perfil?.fechaVencimiento || perfil.fechaVencimiento < Date.now());
 
   const [productos, setProductos] = useState<Producto[]>([]);
+  const [misPedidosCliente, setMisPedidosCliente] = useState<MiPedidoCliente[]>([]);
+  const [modalMisPedidos, setModalMisPedidos] = useState(false);
   const [loading, setLoading] = useState(true);
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
 
@@ -223,6 +248,21 @@ export default function TiendaScreen() {
   const [editPrecio, setEditPrecio] = useState('');
   const [editStock, setEditStock] = useState('');
   const [editDescripcion, setEditDescripcion] = useState('');
+
+  useEffect(() => {
+    if (!uid || esTienda) {
+      setMisPedidosCliente([]);
+      return;
+    }
+    const qPedidos = query(collection(db, 'reservas'), where('clienteUid', '==', uid));
+    const unsub = onSnapshot(qPedidos, (snap) => {
+      const lista: MiPedidoCliente[] = [];
+      snap.forEach((d) => lista.push({ id: d.id, ...(d.data() as any) }));
+      lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      setMisPedidosCliente(lista);
+    });
+    return () => unsub();
+  }, [uid, esTienda]);
 
   useEffect(() => {
     const q = query(collection(db, 'productos'), where('activo', '!=', false));
@@ -516,7 +556,7 @@ export default function TiendaScreen() {
         tiendaUid: modalReserva.tiendaUid,
         clienteUid: uid,
         clienteNombre: perfil?.nombre || user?.nombre || 'Cliente',
-        dniCliente: dniReserva.trim(),
+        dniCliente: enmascararDni(dniReserva.trim()),
         caserioCliente: caserioReserva.trim(),
         cantidad: cant,
         nota: notaReserva.trim(),
@@ -526,7 +566,7 @@ export default function TiendaScreen() {
       reproducir('exito');
       mostrarAlerta(
         'Pedido registrado',
-        'Tu pedido llegó a la lista digital de la tienda. Revisa el chat para coordinar el recojo o delivery.'
+        'Tu pedido llegó a la lista digital de la tienda. Revisa "Mis Pedidos" o el chat para ver si te lo confirman.'
       );
       setModalReserva(null);
       setCantidadReserva('1');
@@ -586,36 +626,47 @@ export default function TiendaScreen() {
     );
   };
 
-  const contactarVendedor = async (prod: Producto) => {
-    if (!uid) return;
-    if (uid === prod.tiendaUid) return;
+  const contactarVendedorPorIds = async (
+    tiendaUid: string,
+    productoId: string,
+    productoNombre: string
+  ) => {
+    if (!uid || uid === tiendaUid) return;
+    const infoLocal = tiendasInfo[tiendaUid];
+    const nombreTienda = infoLocal?.nombreTienda || infoLocal?.nombre || 'Tienda Local';
 
     try {
       const qExist = query(
         collection(db, 'chats_tienda'),
-        where('productoId', '==', prod.id),
+        where('tiendaUid', '==', tiendaUid),
         where('clienteUid', '==', uid)
       );
       const snap = await getDocs(qExist);
       if (!snap.empty) {
+        setModalMisPedidos(false);
         router.push(`/chat/tienda/${snap.docs[0].id}` as any);
         return;
       }
 
       const chatRef = await addDoc(collection(db, 'chats_tienda'), {
-        productoId: prod.id,
-        productoNombre: prod.nombre,
-        tiendaUid: prod.tiendaUid,
-        tiendaNombre: prod.tiendaNombre,
+        productoId,
+        productoNombre,
+        tiendaUid,
+        tiendaNombre: nombreTienda,
         clienteUid: uid,
         clienteNombre: perfil?.nombre || user?.nombre || 'Cliente',
         estado: 'activo',
         createdAt: serverTimestamp(),
       });
+      setModalMisPedidos(false);
       router.push(`/chat/tienda/${chatRef.id}` as any);
     } catch {
       mostrarAlerta('Error', 'No se pudo abrir el chat con la tienda.');
     }
+  };
+
+  const contactarVendedor = async (prod: Producto) => {
+    await contactarVendedorPorIds(prod.tiendaUid, prod.id, prod.nombre);
   };
 
   const renderPrecio = (p: Producto) => {
@@ -748,7 +799,7 @@ export default function TiendaScreen() {
           </Text>
         </View>
 
-        {esTienda && (
+        {esTienda ? (
           <Pressable
             onPress={() => router.push('/(vendedor)/reservas' as any)}
             style={{
@@ -763,6 +814,24 @@ export default function TiendaScreen() {
           >
             <ClipboardList color="#fff" size={16} />
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Mis Pedidos</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => setModalMisPedidos(true)}
+            style={{
+              backgroundColor: '#059669',
+              paddingHorizontal: 12,
+              paddingVertical: 9,
+              borderRadius: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <ClipboardList color="#fff" size={16} />
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+              Mis Pedidos ({misPedidosCliente.length})
+            </Text>
           </Pressable>
         )}
       </View>
@@ -1123,6 +1192,144 @@ export default function TiendaScreen() {
         }
         renderItem={renderCard}
       />
+
+      {/* Modal Mis Pedidos del Cliente */}
+      <Modal
+        visible={modalMisPedidos}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setModalMisPedidos(false)}
+      >
+        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' }}>
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderTopLeftRadius: 28,
+              borderTopRightRadius: 28,
+              padding: 22,
+              paddingBottom: 36,
+              maxHeight: '82%',
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 14,
+              }}
+            >
+              <View>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: '#111827' }}>
+                  Mis Pedidos en Tienda
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6b7280' }}>
+                  Revisa si aceptaron o rechazaron tu pedido
+                </Text>
+              </View>
+              <Pressable onPress={() => setModalMisPedidos(false)}>
+                <X color="#6b7280" size={24} />
+              </Pressable>
+            </View>
+
+            <FlatList
+              data={misPedidosCliente}
+              keyExtractor={(item) => item.id}
+              ListEmptyComponent={
+                <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                  <Package color="#d1d5db" size={38} />
+                  <Text style={{ color: '#9ca3af', marginTop: 10 }}>
+                    Aún no has realizado pedidos en la tienda.
+                  </Text>
+                </View>
+              }
+              renderItem={({ item }) => {
+                const infoLocal = tiendasInfo[item.tiendaUid];
+                const nombreLocal =
+                  infoLocal?.nombreTienda || infoLocal?.nombre || 'Tienda Local';
+                const total =
+                  item.precioUnitario && item.precioUnitario > 0
+                    ? `S/ ${(item.precioUnitario * Number(item.cantidad || 1)).toFixed(2)}`
+                    : 'A coordinar';
+
+                return (
+                  <View
+                    style={{
+                      backgroundColor: '#f9fafb',
+                      borderRadius: 16,
+                      padding: 14,
+                      marginBottom: 10,
+                      borderWidth: 1,
+                      borderColor: '#e5e7eb',
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontWeight: '800', color: '#111827', fontSize: 15, flex: 1 }}>
+                        {item.cantidad}x {item.productoNombre}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '800',
+                          color:
+                            item.estado === 'confirmada'
+                              ? '#059669'
+                              : item.estado === 'rechazada'
+                                ? '#dc2626'
+                                : '#d97706',
+                        }}
+                      >
+                        {item.estado === 'confirmada'
+                          ? '✓ Confirmado'
+                          : item.estado === 'rechazada'
+                            ? '✕ Rechazado'
+                            : '⏳ Pendiente'}
+                      </Text>
+                    </View>
+
+                    <Text style={{ fontSize: 12, color: '#0284c7', fontWeight: '700', marginTop: 2 }}>
+                      {nombreLocal} · {total}
+                    </Text>
+
+                    {item.caserioCliente ? (
+                      <Text style={{ fontSize: 11, color: '#4b5563', marginTop: 2 }}>
+                        📍 Entrega: {item.caserioCliente}
+                      </Text>
+                    ) : null}
+
+                    <Pressable
+                      onPress={() =>
+                        contactarVendedorPorIds(item.tiendaUid, item.productoId, item.productoNombre)
+                      }
+                      style={{
+                        marginTop: 10,
+                        backgroundColor: '#e0f2fe',
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                        flexDirection: 'row',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <MessageCircle color="#0284c7" size={15} />
+                      <Text style={{ color: '#0284c7', fontWeight: '800', fontSize: 12 }}>
+                        Abrir chat con la tienda
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              }}
+            />
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal Solicitar Modo Flash 24h con QR Yape y Voucher */}
       <Modal
@@ -1553,8 +1760,8 @@ export default function TiendaScreen() {
               }}
             >
               <Text style={{ fontSize: 12, color: '#92400e', fontWeight: '700' }}>
-                🛡️ Medida Antifraude: Para evitar pedidos falsos, ingresa tu DNI y tu caserío. Tu
-                pedido le llegará ordenado a la tienda.
+                🛡️ Medida Antifraude: Ingresa tu DNI de 8 dígitos para validar tu pedido (solo se
+                mostrarán los últimos 4 dígitos) y tu caserío de entrega.
               </Text>
             </View>
 

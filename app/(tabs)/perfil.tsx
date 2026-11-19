@@ -17,6 +17,7 @@ import {
   collection,
   doc,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -39,6 +40,11 @@ import {
   Car,
   ShieldCheck,
   CheckCircle,
+  AlertTriangle,
+  MessageSquare,
+  Ban,
+  CheckCheck,
+  Trash2,
 } from "lucide-react-native";
 import { useRouter } from "expo-router";
 import { auth, db } from "@/lib/firebase";
@@ -203,9 +209,9 @@ export default function PerfilScreen() {
 
   const [perfil, setPerfil] = useState<any>(null);
   const [adminVisible, setAdminVisible] = useState(false);
-  const [tabAdmin, setTabAdmin] = useState<"membresias" | "flash" | "usuarios" | "qr">(
-    "membresias"
-  );
+  const [tabAdmin, setTabAdmin] = useState<
+    "membresias" | "flash" | "alertas" | "usuarios" | "soporte" | "qr"
+  >("membresias");
   const [configPagos, setConfigPagos] = useState<any>(null);
 
   const [adminNumeroYape, setAdminNumeroYape] = useState("");
@@ -234,6 +240,8 @@ export default function PerfilScreen() {
   const [solicitudesMembresia, setSolicitudesMembresia] = useState<any[]>([]);
   const [pagosAprobadosMes, setPagosAprobadosMes] = useState<any[]>([]);
   const [solicitudesFlash, setSolicitudesFlash] = useState<any[]>([]);
+  const [alertasReportes, setAlertasReportes] = useState<any[]>([]);
+  const [mensajesSoporte, setMensajesSoporte] = useState<any[]>([]);
   const [todosUsuarios, setTodosUsuarios] = useState<any[]>([]);
   const prevMemCount = useRef(0);
   const prevFlashCount = useRef(0);
@@ -336,6 +344,26 @@ export default function PerfilScreen() {
 
   useEffect(() => {
     if (!tieneAccesoPanel) return;
+    const unsub = onSnapshot(collection(db, "reportes"), (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      setAlertasReportes(lista);
+    });
+    return () => unsub();
+  }, [tieneAccesoPanel]);
+
+  useEffect(() => {
+    if (!tieneAccesoPanel) return;
+    const qSop = query(collection(db, "soporte_supervisor"), orderBy("fecha", "desc"));
+    const unsub = onSnapshot(qSop, (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      setMensajesSoporte(lista);
+    });
+    return () => unsub();
+  }, [tieneAccesoPanel]);
+
+  useEffect(() => {
+    if (!tieneAccesoPanel) return;
     const unsub = onSnapshot(collection(db, "usuarios"), (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setTodosUsuarios(lista);
@@ -349,6 +377,50 @@ export default function PerfilScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u: any) => u.rol === "chofer" && u.estadoVerificacion === "pendiente"
   );
+  const alertasPendientes = alertasReportes.filter((r) => r.estado !== "resuelto");
+  const soportePendiente = mensajesSoporte.filter((m) => !m.atendido && !m.eliminado);
+
+  const resolverReporteAdmin = async (repId: string) => {
+    await updateDoc(doc(db, "reportes", repId), {
+      estado: "resuelto",
+      resueltoPor: perfil?.nombre || storeUser?.nombre || "Admin",
+      resueltoEn: serverTimestamp(),
+    }).catch(() => {});
+  };
+
+  const suspenderUsuario24hAdmin = async (rep: any) => {
+    if (!rep?.acusadoUid || rep.acusadoUid === "desconocido") return;
+    try {
+      await updateDoc(doc(db, "usuarios", rep.acusadoUid), {
+        bloqueadoHasta: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      await updateDoc(doc(db, "reportes", rep.id), {
+        estado: "resuelto",
+        accionTomada: "bloqueo_24h",
+        resueltoPor: perfil?.nombre || storeUser?.nombre || "Admin",
+        resueltoEn: serverTimestamp(),
+      });
+      mostrarAlerta(
+        "Usuario suspendido 24h",
+        `Se aplicó suspensión de 24 horas a ${rep.acusadoNombre || "el usuario"}.`
+      );
+    } catch {
+      mostrarAlerta("Error", "No se pudo suspender al usuario.");
+    }
+  };
+
+  const marcarSoporteResueltoAdmin = async (msgId: string) => {
+    await updateDoc(doc(db, "soporte_supervisor", msgId), {
+      atendido: true,
+      resueltoEn: serverTimestamp(),
+    }).catch(() => {});
+  };
+
+  const eliminarSoporteAdmin = async (msgId: string) => {
+    await updateDoc(doc(db, "soporte_supervisor", msgId), {
+      eliminado: true,
+    }).catch(() => {});
+  };
 
   const elegirImagen = async (
     setter: (uri: string) => void,
@@ -725,7 +797,11 @@ export default function PerfilScreen() {
   };
 
   const totalAlertasAdmin =
-    solicitudesMembresia.length + solicitudesFlash.length + choferesPendientes.length;
+    solicitudesMembresia.length +
+    solicitudesFlash.length +
+    choferesPendientes.length +
+    alertasPendientes.length +
+    soportePendiente.length;
   const tiendaAbierta = perfil?.tiendaAbierta !== false;
   const esUsuarioNormal =
     !esSuperAdmin && (perfil?.rol === "cliente" || perfil?.rol === "pasajero" || !perfil?.rol);
@@ -1272,7 +1348,12 @@ export default function PerfilScreen() {
             </Pressable>
           </View>
 
-          <View style={styles.adminTabsRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.adminTabsRow}
+            contentContainerStyle={{ gap: 6, paddingRight: 16 }}
+          >
             <Pressable
               onPress={() => setTabAdmin("membresias")}
               style={[styles.adminTab, tabAdmin === "membresias" && styles.adminTabActive]}
@@ -1294,12 +1375,32 @@ export default function PerfilScreen() {
             </Pressable>
 
             <Pressable
+              onPress={() => setTabAdmin("alertas")}
+              style={[styles.adminTab, tabAdmin === "alertas" && { backgroundColor: "#dc2626" }]}
+            >
+              <AlertTriangle color={tabAdmin === "alertas" ? "#fff" : "#374151"} size={13} />
+              <Text style={[styles.adminTabText, tabAdmin === "alertas" && styles.adminTabTextActive]}>
+                Alertas ({alertasPendientes.length})
+              </Text>
+            </Pressable>
+
+            <Pressable
               onPress={() => setTabAdmin("usuarios")}
               style={[styles.adminTab, tabAdmin === "usuarios" && styles.adminTabActive]}
             >
               <Users color={tabAdmin === "usuarios" ? "#fff" : "#374151"} size={13} />
               <Text style={[styles.adminTabText, tabAdmin === "usuarios" && styles.adminTabTextActive]}>
                 Cuentas ({usuariosTrabajadores.length + choferesPendientes.length})
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setTabAdmin("soporte")}
+              style={[styles.adminTab, tabAdmin === "soporte" && { backgroundColor: "#0284c7" }]}
+            >
+              <MessageSquare color={tabAdmin === "soporte" ? "#fff" : "#374151"} size={13} />
+              <Text style={[styles.adminTabText, tabAdmin === "soporte" && styles.adminTabTextActive]}>
+                Soporte ({soportePendiente.length})
               </Text>
             </Pressable>
 
@@ -1314,9 +1415,174 @@ export default function PerfilScreen() {
                 </Text>
               </Pressable>
             )}
-          </View>
+          </ScrollView>
 
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+            {tabAdmin === "alertas" && (
+              <>
+                <Text style={{ fontSize: 15, fontWeight: "900", color: "#111827", marginBottom: 4 }}>
+                  Alertas de Cancelaciones (más de 3) y Reportes ({alertasReportes.length})
+                </Text>
+                <Text style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
+                  Aquí llegan automáticamente cuando un usuario supera 3 cancelaciones o envía un reporte.
+                </Text>
+
+                {alertasReportes.length === 0 ? (
+                  <Text style={styles.emptyAdmin}>No hay alertas ni reportes registrados.</Text>
+                ) : (
+                  alertasReportes.map((rep) => {
+                    const esReincidencia = rep.tipo === "cancelaciones_reiteradas";
+                    const estaResuelto = rep.estado === "resuelto";
+                    return (
+                      <View
+                        key={rep.id}
+                        style={[
+                          styles.adminCard,
+                          {
+                            borderColor: estaResuelto
+                              ? "#e5e7eb"
+                              : esReincidencia
+                                ? "#dc2626"
+                                : "#f59e0b",
+                            borderWidth: 1.5,
+                            opacity: estaResuelto ? 0.72 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: "900",
+                              color: esReincidencia ? "#dc2626" : "#b45309",
+                            }}
+                          >
+                            {esReincidencia
+                              ? `⚠️ REINCIDENCIA (${rep.cancelacionesAcumuladas || "más de 3"} CANCELACIONES)`
+                              : "🚨 REPORTE DE VIAJE"}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: "800",
+                              color: estaResuelto ? "#059669" : "#dc2626",
+                            }}
+                          >
+                            {estaResuelto ? "RESUELTO" : "PENDIENTE"}
+                          </Text>
+                        </View>
+
+                        <Text style={[styles.adminName, { marginTop: 4 }]}>
+                          Usuario: {rep.acusadoNombre || rep.reportanteNombre || "Usuario"}
+                        </Text>
+                        <Text style={styles.adminSub}>{rep.motivo}</Text>
+
+                        {!estaResuelto && (
+                          <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
+                            <Pressable
+                              onPress={() => resolverReporteAdmin(rep.id)}
+                              style={[styles.activateBtn, { flex: 1 }]}
+                            >
+                              <Text style={styles.activateBtnText}>✓ Marcar resuelto</Text>
+                            </Pressable>
+                            {rep.acusadoUid && rep.acusadoUid !== "desconocido" && (
+                              <Pressable
+                                onPress={() => suspenderUsuario24hAdmin(rep)}
+                                style={[
+                                  styles.rejectBtn,
+                                  {
+                                    flex: 1,
+                                    flexDirection: "row",
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    gap: 4,
+                                  },
+                                ]}
+                              >
+                                <Ban color="#dc2626" size={14} />
+                                <Text style={styles.rejectBtnText}>Suspender 24h</Text>
+                              </Pressable>
+                            )}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })
+                )}
+              </>
+            )}
+
+            {tabAdmin === "soporte" && (
+              <>
+                <Text style={{ fontSize: 15, fontWeight: "900", color: "#111827", marginBottom: 4 }}>
+                  Consultas de la Guía ({mensajesSoporte.filter((m) => !m.eliminado).length})
+                </Text>
+                <Text style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
+                  Mensajes enviados por usuarios desde la sección Guía de la app.
+                </Text>
+
+                {mensajesSoporte.filter((m) => !m.eliminado).length === 0 ? (
+                  <Text style={styles.emptyAdmin}>No hay consultas de soporte.</Text>
+                ) : (
+                  mensajesSoporte
+                    .filter((m) => !m.eliminado)
+                    .map((msg) => (
+                      <View key={msg.id} style={styles.adminCard}>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                          <Text style={styles.adminName}>{msg.nombre || "Usuario"}</Text>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: "800",
+                              color: msg.atendido ? "#059669" : "#d97706",
+                            }}
+                          >
+                            {msg.atendido ? "RESUELTO" : "PENDIENTE"}
+                          </Text>
+                        </View>
+                        <Text style={styles.adminSub}>{msg.mensaje}</Text>
+                        <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
+                          {!msg.atendido && (
+                            <Pressable
+                              onPress={() => marcarSoporteResueltoAdmin(msg.id)}
+                              style={[
+                                styles.activateBtn,
+                                {
+                                  flex: 1,
+                                  flexDirection: "row",
+                                  justifyContent: "center",
+                                  alignItems: "center",
+                                  gap: 4,
+                                },
+                              ]}
+                            >
+                              <CheckCheck color="#fff" size={14} />
+                              <Text style={styles.activateBtnText}>Marcar resuelto</Text>
+                            </Pressable>
+                          )}
+                          <Pressable
+                            onPress={() => eliminarSoporteAdmin(msg.id)}
+                            style={[
+                              styles.rejectBtn,
+                              {
+                                flex: 1,
+                                flexDirection: "row",
+                                justifyContent: "center",
+                                alignItems: "center",
+                                gap: 4,
+                              },
+                            ]}
+                          >
+                            <Trash2 color="#dc2626" size={14} />
+                            <Text style={styles.rejectBtnText}>Eliminar</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                )}
+              </>
+            )}
+
             {tabAdmin === "qr" && esSuperAdmin && (
               <View style={styles.adminCard}>
                 <Text style={{ fontSize: 17, fontWeight: "800", color: "#111827", marginBottom: 4 }}>
@@ -1819,26 +2085,25 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: "bold", color: "#111827" },
   closeText: { color: "#dc2626", fontWeight: "bold", fontSize: 15 },
   adminTabsRow: {
-    flexDirection: "row",
+    maxHeight: 54,
     paddingHorizontal: 10,
     paddingVertical: 10,
-    gap: 5,
     backgroundColor: "#fff",
     borderBottomWidth: 1,
     borderBottomColor: "#e5e7eb",
   },
   adminTab: {
-    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 3,
-    paddingVertical: 9,
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 10,
     backgroundColor: "#f3f4f6",
   },
   adminTabActive: { backgroundColor: "#059669" },
-  adminTabText: { fontSize: 10, fontWeight: "800", color: "#374151" },
+  adminTabText: { fontSize: 11, fontWeight: "800", color: "#374151" },
   adminTabTextActive: { color: "#fff" },
   qrUploadArea: {
     backgroundColor: "#f9fafb",

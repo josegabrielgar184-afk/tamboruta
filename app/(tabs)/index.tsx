@@ -83,25 +83,32 @@ const TIEMPO_EXPIRACION_SOLICITUD_MS = 12 * 60 * 1000; // 12 minutos (entre 10 y
 const expiradasProcesadas = new Set<string>();
 
 const ZONA_DEFAULT = {
-  latitude: -5.0561,
-  longitude: -80.3472,
+  latitude: -4.9268,
+  longitude: -80.3435,
   latitudeDelta: 0.025,
   longitudeDelta: 0.025,
 };
 
 const DESTINOS_FRECUENTES = [
-  { id: 'tg_centro', nombre: 'Tambogrande Centro', lat: -5.0561, lng: -80.3472, tarifa: 7 },
-  { id: 'mercado', nombre: 'Mercado Central', lat: -5.0546, lng: -80.3452, tarifa: 7 },
-  { id: 'cp3_casa', nombre: 'CP3 / Sector Cólera', lat: -5.0185, lng: -80.319, tarifa: 7 },
-  { id: 'cp3_paradero', nombre: 'CP3 Paradero', lat: -5.021, lng: -80.3215, tarifa: 6 },
-  { id: 'hualtaco', nombre: 'Hualtaco', lat: -5.029, lng: -80.328, tarifa: 5 },
-  { id: 'cp2', nombre: 'CP2', lat: -5.037, lng: -80.334, tarifa: 3 },
-  { id: 'vallecito', nombre: 'Vallecito', lat: -5.026, lng: -80.326, tarifa: 7 },
-  { id: 'sanjuan', nombre: 'Valle de San Juan', lat: -5.005, lng: -80.308, tarifa: 8 },
-  { id: 'yoque', nombre: 'Yoque Yupanqui', lat: -4.992, lng: -80.298, tarifa: 15 },
-  { id: 'cp4', nombre: 'CP4 Bajo', lat: -4.996, lng: -80.301, tarifa: 8 },
-  { id: 'cp11', nombre: 'CP11', lat: -4.989, lng: -80.295, tarifa: 9 },
-  { id: 'cp12', nombre: 'CP12', lat: -4.982, lng: -80.288, tarifa: 9 },
+  { id: 'tg_centro', nombre: 'Tambogrande Centro', lat: -4.9268, lng: -80.3435, tarifa: 7 },
+  { id: 'mercado', nombre: 'Mercado Central', lat: -4.9284, lng: -80.3422, tarifa: 7 },
+  { id: 'cp3_casa', nombre: 'CP3 / Sector Cólera', lat: -4.8925, lng: -80.3195, tarifa: 7 },
+  { id: 'cp3_paradero', nombre: 'CP3 Paradero', lat: -4.895, lng: -80.3215, tarifa: 6 },
+  { id: 'hualtaco', nombre: 'Hualtaco', lat: -4.903, lng: -80.328, tarifa: 5 },
+  { id: 'cp2', nombre: 'CP2', lat: -4.911, lng: -80.334, tarifa: 3 },
+  { id: 'vallecito', nombre: 'Vallecito', lat: -4.901, lng: -80.326, tarifa: 7 },
+  { id: 'sanjuan', nombre: 'Valle de San Juan', lat: -4.881, lng: -80.308, tarifa: 8 },
+  { id: 'yoque', nombre: 'Yoque Yupanqui', lat: -4.868, lng: -80.298, tarifa: 15 },
+  { id: 'cp4', nombre: 'CP4 Bajo', lat: -4.872, lng: -80.301, tarifa: 8 },
+  { id: 'cp11', nombre: 'CP11', lat: -4.865, lng: -80.295, tarifa: 9 },
+  { id: 'cp12', nombre: 'CP12', lat: -4.858, lng: -80.288, tarifa: 9 },
+];
+
+const MOTIVOS_CANCELACION_SOLICITUD = [
+  'Tarifa muy alta',
+  'No acordamos en el chat',
+  'Chofer demora mucho',
+  'Cambié de opinión / otro motivo',
 ];
 
 const GUIA_CONTENIDO = {
@@ -168,19 +175,6 @@ function mostrarAlerta(titulo: string, mensaje: string) {
     window.alert(`${titulo}: ${mensaje}`);
   } else {
     Alert.alert(titulo, mensaje);
-  }
-}
-
-function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
-  if (Platform.OS === 'web') {
-    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
-      onConfirm();
-    }
-  } else {
-    Alert.alert(titulo, mensaje, [
-      { text: 'No', style: 'cancel' },
-      { text: 'Sí, continuar', style: 'destructive', onPress: onConfirm },
-    ]);
   }
 }
 
@@ -256,6 +250,15 @@ async function geocodificarTextoDestino(textoDestino: string): Promise<Coordenad
   const limpio = textoDestino.trim().toLowerCase();
   if (!limpio) return null;
 
+  if (
+    limpio === 'tambogrande' ||
+    limpio.includes('tambogrande centro') ||
+    limpio.includes('tambogrande central') ||
+    limpio.includes('plaza de tambogrande')
+  ) {
+    return { latitude: -4.9268, longitude: -80.3435 };
+  }
+
   for (const d of DESTINOS_FRECUENTES) {
     const nom = d.nombre.toLowerCase();
     if (limpio.includes(nom) || nom.includes(limpio)) {
@@ -320,6 +323,12 @@ export default function RutasScreen() {
     'todas'
   );
   const [mostrarMapaRadar, setMostrarMapaRadar] = useState(true);
+  const [centroRadar, setCentroRadar] = useState<Coordenada>({
+    latitude: -4.9268,
+    longitude: -80.3435,
+  });
+  const [etiquetaRadar, setEtiquetaRadar] = useState<string>('');
+  const [ubicandoRadar, setUbicandoRadar] = useState(false);
 
   const [ofertasFlashHome, setOfertasFlashHome] = useState<any[]>([]);
   const [indiceFlash, setIndiceFlash] = useState(0);
@@ -341,6 +350,11 @@ export default function RutasScreen() {
   const [modalContraofertar, setModalContraofertar] = useState<Solicitud | null>(null);
   const [precioContraoferta, setPrecioContraoferta] = useState('');
 
+  // Modal Cancelar Solicitud con Motivo
+  const [solicitudACancelar, setSolicitudACancelar] = useState<Solicitud | null>(null);
+  const [motivoSolSel, setMotivoSolSel] = useState(MOTIVOS_CANCELACION_SOLICITUD[0]);
+  const [motivoSolExtra, setMotivoSolExtra] = useState('');
+
   const [loading, setLoading] = useState(true);
   const [timeoutActivo, setTimeoutActivo] = useState(false);
   const [aceptandoId, setAceptandoId] = useState<string | null>(null);
@@ -354,6 +368,7 @@ export default function RutasScreen() {
   const [esMandado, setEsMandado] = useState(false);
   const [modalidadViaje, setModalidadViaje] = useState<'compartido' | 'solo'>('compartido');
   const [cantidadPasajeros, setCantidadPasajeros] = useState<1 | 2 | 3>(1);
+  const [tieneBorradorRuta, setTieneBorradorRuta] = useState(false);
 
   const [origen, setOrigen] = useState<Coordenada | null>(null);
   const [destinoCoord, setDestinoCoord] = useState<Coordenada | null>(null);
@@ -433,6 +448,59 @@ export default function RutasScreen() {
     setCuposLibresChofer(nuevosCupos);
     if (!uid) return;
     await updateDoc(doc(db, 'usuarios', uid), { cuposLibres: nuevosCupos }).catch(() => {});
+  };
+
+  const ubicarEnMapaPrincipal = async () => {
+    if (ubicandoRadar) return;
+    setUbicandoRadar(true);
+    try {
+      if (Platform.OS === 'web') {
+        if (!navigator.geolocation) {
+          mostrarAlerta('GPS no disponible', 'Tu navegador no soporta geolocalización.');
+          setUbicandoRadar(false);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const coord = {
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+            };
+            setCentroRadar(coord);
+            setOrigen(coord);
+            const lugar = await obtenerNombreLugar(coord.latitude, coord.longitude);
+            setEtiquetaRadar(`Estás en: ${lugar}`);
+            setUbicandoRadar(false);
+          },
+          () => {
+            mostrarAlerta('GPS inactivo', 'Activa la ubicación del celular o navegador.');
+            setUbicandoRadar(false);
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      } else {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') {
+          mostrarAlerta('Permiso GPS', 'Concede permiso de ubicación para ver dónde estás.');
+          setUbicandoRadar(false);
+          return;
+        }
+        const loc = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+        const coord = {
+          latitude: loc.coords.latitude,
+          longitude: loc.coords.longitude,
+        };
+        setCentroRadar(coord);
+        setOrigen(coord);
+        const lugar = await obtenerNombreLugar(coord.latitude, coord.longitude);
+        setEtiquetaRadar(`Estás en: ${lugar}`);
+        setUbicandoRadar(false);
+      }
+    } catch {
+      setUbicandoRadar(false);
+    }
   };
 
   useEffect(() => {
@@ -596,13 +664,14 @@ export default function RutasScreen() {
               longitude: pos.coords.longitude,
             };
             setOrigen(coord);
+            setCentroRadar(coord);
             setRegionActual({
               latitude: coord.latitude,
               longitude: coord.longitude,
               latitudeDelta: 0.015,
               longitudeDelta: 0.015,
             });
-            setOrigenTexto(perfil?.caserio || 'Ubicación GPS activa');
+            setOrigenTexto((prev) => prev || perfil?.caserio || 'Ubicación GPS activa');
             setUbicando(false);
           },
           () => setUbicando(false),
@@ -632,13 +701,14 @@ export default function RutasScreen() {
             longitude: loc.coords.longitude,
           };
           setOrigen(coord);
+          setCentroRadar(coord);
           setRegionActual({
             latitude: coord.latitude,
             longitude: coord.longitude,
             latitudeDelta: 0.015,
             longitudeDelta: 0.015,
           });
-          setOrigenTexto(perfil?.caserio || 'Ubicación GPS activa');
+          setOrigenTexto((prev) => prev || perfil?.caserio || 'Ubicación GPS activa');
         } else if (!silencioso) {
           mostrarAlerta('GPS débil', 'No se pudo leer el satélite aún. Intenta de nuevo.');
         }
@@ -649,8 +719,46 @@ export default function RutasScreen() {
     }
   };
 
-  const abrirModalNuevaRuta = () => {
+  const cargarBorradorRuta = async () => {
+    try {
+      const raw = await AsyncStorage.getItem('tamboruta_ultima_ruta_borrador');
+      if (!raw) {
+        setTieneBorradorRuta(false);
+        return;
+      }
+      const b = JSON.parse(raw);
+      setTieneBorradorRuta(true);
+      if (b.caserio) setOrigenTexto(String(b.caserio));
+      if (b.destino) setDestino(String(b.destino));
+      if (b.referencia) setReferencia(String(b.referencia));
+      if (b.precio) setPrecio(String(b.precio));
+      if (typeof b.esMandado === 'boolean') setEsMandado(b.esMandado);
+      if (b.modalidad === 'solo' || b.modalidad === 'compartido') setModalidadViaje(b.modalidad);
+      if (b.cupos === 1 || b.cupos === 2 || b.cupos === 3) setCantidadPasajeros(b.cupos);
+      if (typeof b.origenLat === 'number' && typeof b.origenLng === 'number') {
+        setOrigen({ latitude: b.origenLat, longitude: b.origenLng });
+      }
+      if (typeof b.destinoLat === 'number' && typeof b.destinoLng === 'number') {
+        setDestinoCoord({ latitude: b.destinoLat, longitude: b.destinoLng });
+      }
+    } catch {}
+  };
+
+  const limpiarFormularioRuta = () => {
+    setOrigenTexto('');
+    setDestino('');
+    setReferencia('');
+    setPrecio('6');
+    setEsMandado(false);
+    setModalidadViaje('compartido');
+    setCantidadPasajeros(1);
+    setOrigen(null);
+    setDestinoCoord(null);
+  };
+
+  const abrirModalNuevaRuta = async () => {
     setModalNuevo(true);
+    await cargarBorradorRuta();
     detectarUbicacion(true);
   };
 
@@ -871,19 +979,28 @@ export default function RutasScreen() {
     let destinoFinal = destinoCoord;
 
     setModalNuevo(false);
-    setOrigenTexto('');
-    setDestino('');
-    setReferencia('');
-    setPrecio('6');
-    setEsMandado(false);
-    setModalidadViaje('compartido');
-    setCantidadPasajeros(1);
-    setOrigen(null);
-    setDestinoCoord(null);
 
     if (!destinoFinal) {
       destinoFinal = await geocodificarTextoDestino(destinoTextoLimpio);
     }
+
+    await AsyncStorage.setItem(
+      'tamboruta_ultima_ruta_borrador',
+      JSON.stringify({
+        caserio: origenTextoLimpio || perfil?.caserio || storeUser?.caserio || 'CP3',
+        destino: destinoTextoLimpio,
+        referencia: referenciaLimpia,
+        precio: String(precioNum),
+        esMandado,
+        modalidad: esMandado ? 'mandado' : modalidadViaje,
+        cupos: esMandado ? 1 : cantidadPasajeros,
+        origenLat: origenFinal.latitude,
+        origenLng: origenFinal.longitude,
+        destinoLat: destinoFinal?.latitude ?? null,
+        destinoLng: destinoFinal?.longitude ?? null,
+        guardadoEn: Date.now(),
+      })
+    ).catch(() => {});
 
     addDoc(collection(db, 'solicitudes'), {
       clienteUid: uid,
@@ -915,24 +1032,54 @@ export default function RutasScreen() {
 
   const eliminarSolicitud = (solId: string) => {
     if (eliminandoId === solId) return;
-    confirmarAccion(
-      'Cancelar solicitud',
-      '¿Deseas eliminar y cancelar esta solicitud de viaje?',
-      async () => {
-        setEliminandoId(solId);
-        try {
-          await updateDoc(doc(db, 'solicitudes', solId), {
-            estado: 'cancelada',
-            canceladoPor: uid || 'cliente',
-            fechaCancelacion: serverTimestamp(),
-          });
-        } catch {
-          mostrarAlerta('Error', 'No se pudo cancelar la solicitud. Revisa tu conexión.');
-        } finally {
-          setEliminandoId(null);
-        }
-      }
-    );
+    const solObjetivo = solicitudesRaw.find((x) => x.id === solId) || null;
+    if (!solObjetivo) return;
+    setMotivoSolSel(MOTIVOS_CANCELACION_SOLICITUD[0]);
+    setMotivoSolExtra('');
+    setSolicitudACancelar(solObjetivo);
+  };
+
+  const confirmarCancelacionSolicitud = async () => {
+    if (!solicitudACancelar || eliminandoId === solicitudACancelar.id) return;
+    const solObjetivo = solicitudACancelar as any;
+    const solId = solObjetivo.id;
+    const motivoFinal = motivoSolExtra.trim()
+      ? `${motivoSolSel} (${motivoSolExtra.trim()})`
+      : motivoSolSel;
+
+    setSolicitudACancelar(null);
+    setEliminandoId(solId);
+
+    await AsyncStorage.setItem(
+      'tamboruta_ultima_ruta_borrador',
+      JSON.stringify({
+        caserio: solObjetivo.caserio || '',
+        destino: solObjetivo.destino || '',
+        referencia: solObjetivo.referencia || '',
+        precio: String(solObjetivo.precio ?? solObjetivo.precioOferta ?? '6'),
+        esMandado: Boolean(solObjetivo.esMandado),
+        modalidad: solObjetivo.modalidad || 'compartido',
+        cupos: solObjetivo.cupos || 1,
+        origenLat: solObjetivo.origenLat ?? null,
+        origenLng: solObjetivo.origenLng ?? null,
+        destinoLat: solObjetivo.destinoLat ?? null,
+        destinoLng: solObjetivo.destinoLng ?? null,
+        guardadoEn: Date.now(),
+      })
+    ).catch(() => {});
+
+    try {
+      await updateDoc(doc(db, 'solicitudes', solId), {
+        estado: 'cancelada',
+        canceladoPor: uid || 'cliente',
+        ultimoMotivoCancelacion: motivoFinal,
+        fechaCancelacion: serverTimestamp(),
+      });
+    } catch {
+      mostrarAlerta('Error', 'No se pudo cancelar la solicitud. Revisa tu conexión.');
+    } finally {
+      setEliminandoId(null);
+    }
   };
 
   const enviarContraofertaChofer = () => {
@@ -1287,14 +1434,43 @@ export default function RutasScreen() {
             marginBottom: 10,
             borderWidth: 1,
             borderColor: '#e5e7eb',
+            position: 'relative',
           }}
         >
           <MapaZona
-            latitude={-5.0561}
-            longitude={-80.3472}
-            label={`Zona ${perfil?.caserio ?? storeUser?.caserio ?? 'CP3 - Tambogrande'}`}
+            latitude={centroRadar.latitude}
+            longitude={centroRadar.longitude}
+            label={
+              etiquetaRadar ||
+              `Zona ${perfil?.caserio ?? storeUser?.caserio ?? 'CP3 - Tambogrande'}`
+            }
             motos={motosEnLinea}
           />
+          <Pressable
+            onPress={ubicarEnMapaPrincipal}
+            disabled={ubicandoRadar}
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              right: 10,
+              zIndex: 15,
+              backgroundColor: '#ffffff',
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: '#d1fae5',
+              elevation: 4,
+            }}
+          >
+            {ubicandoRadar ? (
+              <ActivityIndicator size="small" color="#059669" />
+            ) : (
+              <Text style={{ color: '#059669', fontSize: 11, fontWeight: '800' }}>
+                ⌖ Mi ubicación
+              </Text>
+            )}
+          </Pressable>
         </View>
       )}
 
@@ -1444,6 +1620,11 @@ export default function RutasScreen() {
           const numCupos = Number(s.cupos || 1);
           const etiquetaSolicitante =
             esChofer && item.clienteUid !== uid ? 'Pasajero' : item.clienteNombre;
+          const bloqueadoEnEstaRuta =
+            esChofer &&
+            Boolean(uid) &&
+            Array.isArray(s.choferesRechazadosEnRuta) &&
+            s.choferesRechazadosEnRuta.includes(uid);
 
           return (
             <View style={styles.compactCard}>
@@ -1516,55 +1697,71 @@ export default function RutasScreen() {
               </View>
 
               {esChofer ? (
-                <View style={{ marginTop: 8 }}>
+                bloqueadoEnEstaRuta ? (
                   <View
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 6 }}
+                    style={{
+                      marginTop: 8,
+                      backgroundColor: '#f3f4f6',
+                      paddingVertical: 8,
+                      paddingHorizontal: 10,
+                      borderRadius: 10,
+                    }}
                   >
-                    <Lock color="#6b7280" size={12} />
-                    <Text style={{ color: '#6b7280', fontSize: 11 }}>
-                      Ubicación GPS exacta y referencia se muestran al aceptar.
+                    <Text style={{ color: '#6b7280', fontSize: 11, fontWeight: '700' }}>
+                      Ruta cancelada en este viaje · Sí puedes tomar otras rutas disponibles.
                     </Text>
                   </View>
-
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <Pressable
-                      onPress={() => aceptarSolicitudDirecto(item)}
-                      disabled={aceptandoId === item.id}
-                      style={{
-                        flex: 2,
-                        backgroundColor: aceptandoId === item.id ? '#a7f3d0' : '#059669',
-                        paddingVertical: 10,
-                        borderRadius: 11,
-                        alignItems: 'center',
-                      }}
+                ) : (
+                  <View style={{ marginTop: 8 }}>
+                    <View
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 6 }}
                     >
-                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
-                        {aceptandoId === item.id ? 'Aceptando...' : `Aceptar (S/ ${monto})`}
+                      <Lock color="#6b7280" size={12} />
+                      <Text style={{ color: '#6b7280', fontSize: 11 }}>
+                        Ubicación GPS exacta y referencia se muestran al aceptar.
                       </Text>
-                    </Pressable>
-                    {!membresiaVencida && (
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
                       <Pressable
-                        onPress={() => {
-                          setModalContraofertar(item);
-                          setPrecioContraoferta(String(monto + 1));
-                        }}
+                        onPress={() => aceptarSolicitudDirecto(item)}
+                        disabled={aceptandoId === item.id}
                         style={{
-                          flex: 1,
-                          backgroundColor: '#f3f4f6',
+                          flex: 2,
+                          backgroundColor: aceptandoId === item.id ? '#a7f3d0' : '#059669',
                           paddingVertical: 10,
                           borderRadius: 11,
                           alignItems: 'center',
-                          borderWidth: 1,
-                          borderColor: '#e5e7eb',
                         }}
                       >
-                        <Text style={{ color: '#374151', fontWeight: '700', fontSize: 13 }}>
-                          Ofertar
+                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                          {aceptandoId === item.id ? 'Aceptando...' : `Aceptar (S/ ${monto})`}
                         </Text>
                       </Pressable>
-                    )}
+                      {!membresiaVencida && (
+                        <Pressable
+                          onPress={() => {
+                            setModalContraofertar(item);
+                            setPrecioContraoferta(String(monto + 1));
+                          }}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#f3f4f6',
+                            paddingVertical: 10,
+                            borderRadius: 11,
+                            alignItems: 'center',
+                            borderWidth: 1,
+                            borderColor: '#e5e7eb',
+                          }}
+                        >
+                          <Text style={{ color: '#374151', fontWeight: '700', fontSize: 13 }}>
+                            Ofertar
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
                   </View>
-                </View>
+                )
               ) : esClienteOtienda && item.clienteUid === uid ? (
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                   <Pressable
@@ -1608,6 +1805,105 @@ export default function RutasScreen() {
           );
         }}
       />
+
+      {/* Modal Cancelar Solicitud con Motivo */}
+      <Modal
+        visible={!!solicitudACancelar}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSolicitudACancelar(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: 'center',
+            alignItems: 'center',
+            backgroundColor: 'rgba(0,0,0,0.55)',
+            padding: 24,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 24,
+              padding: 22,
+              width: '100%',
+              maxWidth: 340,
+            }}
+          >
+            <Text style={{ fontSize: 18, fontWeight: '800', color: '#dc2626', marginBottom: 4 }}>
+              ¿Por qué cancelas esta ruta?
+            </Text>
+            <Text style={{ fontSize: 12, color: '#4b5563', marginBottom: 12 }}>
+              Guardaremos tus datos para que puedas volver a pedir sin escribir todo de nuevo.
+            </Text>
+
+            {MOTIVOS_CANCELACION_SOLICITUD.map((mot) => {
+              const activa = motivoSolSel === mot;
+              return (
+                <Pressable
+                  key={mot}
+                  onPress={() => setMotivoSolSel(mot)}
+                  style={{
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    borderRadius: 12,
+                    marginBottom: 7,
+                    borderWidth: 1.5,
+                    borderColor: activa ? '#dc2626' : '#e5e7eb',
+                    backgroundColor: activa ? '#fef2f2' : '#f9fafb',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: activa ? '#991b1b' : '#111827',
+                    }}
+                  >
+                    {activa ? '● ' : '○ '}
+                    {mot}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            <TextInput
+              value={motivoSolExtra}
+              onChangeText={setMotivoSolExtra}
+              placeholder="Detalle adicional (opcional)..."
+              style={[styles.input, { fontSize: 14, marginTop: 4 }]}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <Pressable
+                onPress={() => setSolicitudACancelar(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  backgroundColor: '#f3f4f6',
+                  borderRadius: 12,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: '#6b7280' }}>Volver</Text>
+              </Pressable>
+              <Pressable
+                onPress={confirmarCancelacionSolicitud}
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  backgroundColor: '#dc2626',
+                  borderRadius: 12,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '800', color: '#fff' }}>Confirmar</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Burbuja flotante estilo Messenger cuando hay un viaje activo */}
       {viajeActivo && (
@@ -1674,9 +1970,26 @@ export default function RutasScreen() {
                 <Text style={{ fontSize: 22, fontWeight: '800', color: '#111827' }}>
                   Pedir mototaxi
                 </Text>
-                <Pressable onPress={() => setModalNuevo(false)}>
-                  <X color="#6b7280" size={24} />
-                </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  {tieneBorradorRuta && (
+                    <Pressable
+                      onPress={limpiarFormularioRuta}
+                      style={{
+                        backgroundColor: '#f3f4f6',
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 10,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#374151' }}>
+                        Limpiar
+                      </Text>
+                    </Pressable>
+                  )}
+                  <Pressable onPress={() => setModalNuevo(false)}>
+                    <X color="#6b7280" size={24} />
+                  </Pressable>
+                </View>
               </View>
 
               <View

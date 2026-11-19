@@ -59,6 +59,7 @@ interface Reserva {
   caserioCliente?: string;
   cantidad: number;
   nota: string;
+  motivoRechazo?: string;
   estado: 'pendiente' | 'confirmada' | 'rechazada';
   createdAt: any;
 }
@@ -87,6 +88,13 @@ const CATEGORIAS: string[] = [
 ];
 
 const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function enmascararDni(dni?: string): string {
+  const limpio = String(dni || '').replace(/\D/g, '');
+  if (!limpio) return '';
+  if (limpio.length <= 4) return `••••${limpio}`;
+  return `••••${limpio.slice(-4)}`;
+}
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -192,7 +200,7 @@ export default function ReservasScreen() {
       },
       () => setLoading(false)
     );
-    return unsub;
+    return () => unsub();
   }, [uid]);
 
   useEffect(() => {
@@ -204,7 +212,7 @@ export default function ReservasScreen() {
       lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
       setMisProductos(lista);
     });
-    return unsub;
+    return () => unsub();
   }, [uid]);
 
   const seleccionarFotoProducto = async () => {
@@ -230,14 +238,63 @@ export default function ReservasScreen() {
     }
   };
 
+  const notificarClienteEstadoPedido = async (
+    r: Reserva,
+    nuevoEstado: 'confirmada' | 'rechazada'
+  ) => {
+    if (!uid || !r.clienteUid) return;
+    try {
+      let chatId = '';
+      const qExist = query(
+        collection(db, 'chats_tienda'),
+        where('tiendaUid', '==', uid),
+        where('clienteUid', '==', r.clienteUid)
+      );
+      const snap = await getDocs(qExist);
+      if (!snap.empty) {
+        chatId = snap.docs[0].id;
+      } else {
+        const chatRef = await addDoc(collection(db, 'chats_tienda'), {
+          productoId: r.productoId,
+          productoNombre: r.productoNombre,
+          tiendaUid: uid,
+          tiendaNombre: nombreNegocio,
+          clienteUid: r.clienteUid,
+          clienteNombre: r.clienteNombre,
+          estado: 'activo',
+          createdAt: serverTimestamp(),
+        });
+        chatId = chatRef.id;
+      }
+
+      const textoAviso =
+        nuevoEstado === 'confirmada'
+          ? `✅ Pedido confirmado: ${r.cantidad}x ${r.productoNombre} en ${nombreNegocio}. Revisa el chat para coordinar recojo o entrega.`
+          : `❌ Pedido rechazado: ${r.cantidad}x ${r.productoNombre} no pudo atenderse en ${nombreNegocio}. Escríbenos por aquí si deseas consultar otra opción.`;
+
+      await addDoc(collection(db, 'chats_tienda', chatId, 'mensajes'), {
+        senderUid: uid,
+        senderNombre: nombreNegocio,
+        texto: textoAviso,
+        tipo: 'sistema',
+        leido: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch {}
+  };
+
   const cambiarEstadoReserva = async (r: Reserva, nuevoEstado: 'confirmada' | 'rechazada') => {
     try {
-      await updateDoc(doc(db, 'reservas', r.id), { estado: nuevoEstado });
+      await updateDoc(doc(db, 'reservas', r.id), {
+        estado: nuevoEstado,
+        actualizadoEn: serverTimestamp(),
+      });
+      await notificarClienteEstadoPedido(r, nuevoEstado);
       mostrarAlerta(
         nuevoEstado === 'confirmada' ? 'Pedido Confirmado' : 'Pedido Rechazado',
         nuevoEstado === 'confirmada'
-          ? 'El pedido quedó marcado como confirmado en tu lista.'
-          : 'El pedido fue marcado como rechazado.'
+          ? 'Confirmaste el pedido y se envió aviso al chat del cliente.'
+          : 'Rechazaste el pedido y se envió aviso al chat del cliente.'
       );
     } catch (e: any) {
       mostrarAlerta('Error', e?.message ?? 'No se pudo actualizar el pedido.');
@@ -519,6 +576,7 @@ export default function ReservasScreen() {
               item.precioUnitario && item.precioUnitario > 0
                 ? item.precioUnitario * Number(item.cantidad || 1)
                 : null;
+            const dniOculto = enmascararDni(item.dniCliente);
 
             return (
               <View
@@ -592,11 +650,11 @@ export default function ReservasScreen() {
                     gap: 4,
                   }}
                 >
-                  {item.dniCliente ? (
+                  {dniOculto ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                       <ShieldCheck color="#059669" size={14} />
                       <Text style={{ fontSize: 12, fontWeight: '700', color: '#111827' }}>
-                        DNI verificado: {item.dniCliente}
+                        DNI protegido: {dniOculto}
                       </Text>
                     </View>
                   ) : null}

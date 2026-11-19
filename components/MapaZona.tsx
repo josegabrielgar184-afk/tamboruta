@@ -131,6 +131,7 @@ function buildLeafletHtml(
     var origenMarker = null;
     var destinoMarker = null;
     var choferMarker = null;
+    var choferAnimFrame = null;
     var rutaLine = null;
     var rutaBorde = null;
     var motosLayer = L.layerGroup().addTo(map);
@@ -174,6 +175,43 @@ function buildLeafletHtml(
     function esValida(c) {
       return c && typeof c.latitude === 'number' && typeof c.longitude === 'number' &&
         (Math.abs(c.latitude) > 0.05 || Math.abs(c.longitude) > 0.05);
+    }
+
+    function animarMarcadorChofer(targetLat, targetLng) {
+      if (!choferMarker) {
+        choferMarker = L.marker([targetLat, targetLng], { icon: choferIcon }).addTo(map);
+        return;
+      }
+      if (choferAnimFrame) {
+        cancelAnimationFrame(choferAnimFrame);
+        choferAnimFrame = null;
+      }
+      var inicioLatLng = choferMarker.getLatLng();
+      var startLat = inicioLatLng.lat;
+      var startLng = inicioLatLng.lng;
+      var deltaLat = targetLat - startLat;
+      var deltaLng = targetLng - startLng;
+
+      if (Math.abs(deltaLat) < 0.00001 && Math.abs(deltaLng) < 0.00001) {
+        choferMarker.setLatLng([targetLat, targetLng]);
+        return;
+      }
+
+      var duracion = 700;
+      var t0 = performance.now();
+
+      function paso(ahora) {
+        var progreso = Math.min(1, (ahora - t0) / duracion);
+        var ease = 1 - Math.pow(1 - progreso, 3);
+        choferMarker.setLatLng([startLat + deltaLat * ease, startLng + deltaLng * ease]);
+        if (progreso < 1) {
+          choferAnimFrame = requestAnimationFrame(paso);
+        } else {
+          choferAnimFrame = null;
+        }
+      }
+
+      choferAnimFrame = requestAnimationFrame(paso);
     }
 
     function dibujarPolilinea(coords, color) {
@@ -245,13 +283,13 @@ function buildLeafletHtml(
       }
 
       if (esValida(data.chofer)) {
-        if (!choferMarker) {
-          choferMarker = L.marker([data.chofer.latitude, data.chofer.longitude], { icon: choferIcon }).addTo(map);
-        } else {
-          choferMarker.setLatLng([data.chofer.latitude, data.chofer.longitude]);
-        }
+        animarMarcadorChofer(data.chofer.latitude, data.chofer.longitude);
         puntos.push([data.chofer.latitude, data.chofer.longitude]);
       } else if (choferMarker) {
+        if (choferAnimFrame) {
+          cancelAnimationFrame(choferAnimFrame);
+          choferAnimFrame = null;
+        }
         map.removeLayer(choferMarker);
         choferMarker = null;
       }

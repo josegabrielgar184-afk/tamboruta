@@ -44,6 +44,7 @@ import {
   MessageSquare,
   Trash2,
   CheckCheck,
+  Ban,
 } from 'lucide-react-native';
 import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
@@ -52,7 +53,7 @@ import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 
-type AdminTab = 'membresias' | 'flash' | 'equipo' | 'soporte' | 'config';
+type AdminTab = 'membresias' | 'flash' | 'alertas' | 'equipo' | 'soporte' | 'config';
 
 const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
 
@@ -100,8 +101,10 @@ export default function AdminDashboardScreen() {
   const [solicitudesMembresia, setSolicitudesMembresia] = useState<any[]>([]);
   const [pagosMes, setPagosMes] = useState<any[]>([]);
   const [solicitudesFlash, setSolicitudesFlash] = useState<any[]>([]);
+  const [alertasReportes, setAlertasReportes] = useState<any[]>([]);
   const prevMemCount = useRef(0);
   const prevFlashCount = useRef(0);
+  const prevAlertasCount = useRef(0);
 
   const [todosUsuarios, setTodosUsuarios] = useState<any[]>([]);
   const [busquedaUsuario, setBusquedaUsuario] = useState('');
@@ -197,6 +200,20 @@ export default function AdminDashboardScreen() {
       setSolicitudesFlash(lista);
     });
 
+    const unsubReportes = onSnapshot(collection(db, 'reportes'), (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      const pendientes = lista.filter((r) => r.estado !== 'resuelto');
+      if (pendientes.length > prevAlertasCount.current) {
+        scheduleNotification(
+          '⚠️ Nueva Alerta de Cancelaciones / Reporte',
+          'Revisa la pestaña Alertas en tu panel de Admin.'
+        );
+      }
+      prevAlertasCount.current = pendientes.length;
+      setAlertasReportes(lista);
+    });
+
     const unsubUsers = onSnapshot(collection(db, 'usuarios'), (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       setTodosUsuarios(lista);
@@ -239,6 +256,7 @@ export default function AdminDashboardScreen() {
       unsubMem();
       unsubPagos();
       unsubFlash();
+      unsubReportes();
       unsubUsers();
       unsubConfig();
       unsubVideo();
@@ -246,6 +264,35 @@ export default function AdminDashboardScreen() {
       unsubSoporte();
     };
   }, [tieneAcceso]);
+
+  const resolverReporte = async (repId: string) => {
+    await updateDoc(doc(db, 'reportes', repId), {
+      estado: 'resuelto',
+      resueltoPor: user?.nombre || 'Admin',
+      resueltoEn: serverTimestamp(),
+    }).catch(() => {});
+  };
+
+  const suspenderUsuario24h = async (rep: any) => {
+    if (!rep?.acusadoUid || rep.acusadoUid === 'desconocido') return;
+    try {
+      await updateDoc(doc(db, 'usuarios', rep.acusadoUid), {
+        bloqueadoHasta: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      await updateDoc(doc(db, 'reportes', rep.id), {
+        estado: 'resuelto',
+        accionTomada: 'bloqueo_24h',
+        resueltoPor: user?.nombre || 'Admin',
+        resueltoEn: serverTimestamp(),
+      });
+      mostrarAlerta(
+        'Usuario suspendido 24h',
+        `Se aplicó suspensión de 24 horas a ${rep.acusadoNombre || 'el usuario'}.`
+      );
+    } catch {
+      mostrarAlerta('Error', 'No se pudo suspender al usuario.');
+    }
+  };
 
   const eliminarVoucherStorage = async (url?: string) => {
     if (!url || !url.startsWith('http')) return;
@@ -627,6 +674,7 @@ export default function AdminDashboardScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u) => u.rol === 'chofer' && u.estadoVerificacion === 'pendiente'
   );
+  const alertasPendientes = alertasReportes.filter((r) => r.estado !== 'resuelto');
 
   const usuariosFiltrados = todosUsuarios.filter((u) => {
     if (u.id === user?.uid) return false;
@@ -670,7 +718,7 @@ export default function AdminDashboardScreen() {
               {esSuperAdmin ? 'Super Admin 👑' : 'Panel de Ayudante 🛡️'}
             </Text>
             <Text style={{ color: '#6b7280', fontSize: 12 }}>
-              Control de pagos, verificaciones, ayudantes y QR Yape
+              Control de pagos, alertas (más de 3 cancelaciones), ayudantes y QR Yape
             </Text>
           </View>
         </View>
@@ -720,6 +768,27 @@ export default function AdminDashboardScreen() {
               }}
             >
               Flash ({solicitudesFlash.length})
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setTab('alertas')}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 9,
+              borderRadius: 9,
+              alignItems: 'center',
+              backgroundColor: tab === 'alertas' ? '#dc2626' : 'transparent',
+            }}
+          >
+            <Text
+              style={{
+                fontWeight: '800',
+                fontSize: 11,
+                color: tab === 'alertas' ? '#fff' : '#4b5563',
+              }}
+            >
+              Alertas ({alertasPendientes.length})
             </Text>
           </Pressable>
 
@@ -1028,6 +1097,115 @@ export default function AdminDashboardScreen() {
                 </View>
               </View>
             ))
+          )}
+        </ScrollView>
+      ) : tab === 'alertas' ? (
+        <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+            <AlertTriangle color="#dc2626" size={18} />
+            <Text style={{ fontSize: 15, fontWeight: '900', color: '#111827' }}>
+              Alertas de Cancelaciones (&gt; 3) y Reportes ({alertasReportes.length})
+            </Text>
+          </View>
+          <Text style={{ color: '#6b7280', fontSize: 12, marginBottom: 12 }}>
+            Aquí llegan automáticamente las alertas cuando un usuario supera 3 cancelaciones o envía un reporte.
+          </Text>
+
+          {alertasReportes.length === 0 ? (
+            <View style={{ alignItems: 'center', paddingVertical: 30, backgroundColor: '#fff', borderRadius: 16 }}>
+              <ShieldCheck color="#059669" size={36} />
+              <Text style={{ color: '#9ca3af', marginTop: 8, fontSize: 13 }}>
+                No hay alertas ni reportes registrados.
+              </Text>
+            </View>
+          ) : (
+            alertasReportes.map((rep) => {
+              const esReincidencia = rep.tipo === 'cancelaciones_reiteradas';
+              const estaResuelto = rep.estado === 'resuelto';
+              return (
+                <View
+                  key={rep.id}
+                  style={{
+                    backgroundColor: '#fff',
+                    borderRadius: 16,
+                    padding: 14,
+                    marginBottom: 12,
+                    borderWidth: 1.5,
+                    borderColor: estaResuelto ? '#e5e7eb' : esReincidencia ? '#dc2626' : '#f59e0b',
+                    opacity: estaResuelto ? 0.72 : 1,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '900',
+                        color: esReincidencia ? '#dc2626' : '#b45309',
+                      }}
+                    >
+                      {esReincidencia
+                        ? `⚠️ REINCIDENCIA (${rep.cancelacionesAcumuladas || '>3'} CANCELACIONES)`
+                        : '🚨 REPORTE DE VIAJE'}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '800',
+                        color: estaResuelto ? '#059669' : '#dc2626',
+                      }}
+                    >
+                      {estaResuelto ? 'RESUELTO' : 'PENDIENTE'}
+                    </Text>
+                  </View>
+
+                  <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
+                    Usuario: {rep.acusadoNombre || rep.reportanteNombre || 'Usuario'}
+                  </Text>
+                  <Text style={{ fontSize: 13, color: '#374151', marginTop: 4, lineHeight: 19 }}>
+                    {rep.motivo}
+                  </Text>
+
+                  {!estaResuelto && (
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                      <Pressable
+                        onPress={() => resolverReporte(rep.id)}
+                        style={{
+                          flex: 1,
+                          backgroundColor: '#059669',
+                          paddingVertical: 10,
+                          borderRadius: 10,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                          ✓ Marcar resuelto
+                        </Text>
+                      </Pressable>
+                      {rep.acusadoUid && rep.acusadoUid !== 'desconocido' && (
+                        <Pressable
+                          onPress={() => suspenderUsuario24h(rep)}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#fee2e2',
+                            paddingVertical: 10,
+                            borderRadius: 10,
+                            alignItems: 'center',
+                            flexDirection: 'row',
+                            justifyContent: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <Ban color="#dc2626" size={14} />
+                          <Text style={{ color: '#dc2626', fontWeight: '800', fontSize: 12 }}>
+                            Suspender 24h
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            })
           )}
         </ScrollView>
       ) : tab === 'equipo' ? (

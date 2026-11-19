@@ -24,8 +24,10 @@ import {
   onSnapshot,
   addDoc,
   updateDoc,
+  getDoc,
   serverTimestamp,
   increment,
+  arrayUnion,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -50,25 +52,32 @@ import type { Usuario, Coordenada, ChatData, Mensaje } from '@/types';
 import { MapaViaje } from '@/components/MapaZona';
 
 const ZONA_DEFAULT = {
-  latitude: -5.0561,
-  longitude: -80.3472,
+  latitude: -4.9268,
+  longitude: -80.3435,
   latitudeDelta: 0.02,
   longitudeDelta: 0.02,
 };
 
 const DESTINOS_VIAJE = [
-  { nombre: 'Tambogrande Centro', lat: -5.0561, lng: -80.3472 },
-  { nombre: 'Mercado Central', lat: -5.0546, lng: -80.3452 },
-  { nombre: 'CP3 / Sector Cólera', lat: -5.0185, lng: -80.319 },
-  { nombre: 'CP3 Paradero', lat: -5.021, lng: -80.3215 },
-  { nombre: 'Hualtaco', lat: -5.029, lng: -80.328 },
-  { nombre: 'CP2', lat: -5.037, lng: -80.334 },
-  { nombre: 'Vallecito', lat: -5.026, lng: -80.326 },
-  { nombre: 'Valle de San Juan', lat: -5.005, lng: -80.308 },
-  { nombre: 'Yoque Yupanqui', lat: -4.992, lng: -80.298 },
-  { nombre: 'CP4 Bajo', lat: -4.996, lng: -80.301 },
-  { nombre: 'CP11', lat: -4.989, lng: -80.295 },
-  { nombre: 'CP12', lat: -4.982, lng: -80.288 },
+  { nombre: 'Tambogrande Centro', lat: -4.9268, lng: -80.3435 },
+  { nombre: 'Mercado Central', lat: -4.9284, lng: -80.3422 },
+  { nombre: 'CP3 / Sector Cólera', lat: -4.8925, lng: -80.3195 },
+  { nombre: 'CP3 Paradero', lat: -4.895, lng: -80.3215 },
+  { nombre: 'Hualtaco', lat: -4.903, lng: -80.328 },
+  { nombre: 'CP2', lat: -4.911, lng: -80.334 },
+  { nombre: 'Vallecito', lat: -4.901, lng: -80.326 },
+  { nombre: 'Valle de San Juan', lat: -4.881, lng: -80.308 },
+  { nombre: 'Yoque Yupanqui', lat: -4.868, lng: -80.298 },
+  { nombre: 'CP4 Bajo', lat: -4.872, lng: -80.301 },
+  { nombre: 'CP11', lat: -4.865, lng: -80.295 },
+  { nombre: 'CP12', lat: -4.858, lng: -80.288 },
+];
+
+const MOTIVOS_CANCELACION = [
+  'Tarifa muy alta',
+  'No acordamos en el chat',
+  'Chofer demora mucho',
+  'Cambié de opinión / otro motivo',
 ];
 
 function mostrarAlerta(titulo: string, mensaje: string) {
@@ -79,23 +88,19 @@ function mostrarAlerta(titulo: string, mensaje: string) {
   }
 }
 
-function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void) {
-  if (Platform.OS === 'web') {
-    if (window.confirm(`${titulo}\n\n${mensaje}`)) {
-      onConfirm();
-    }
-  } else {
-    Alert.alert(titulo, mensaje, [
-      { text: 'No', style: 'cancel' },
-      { text: 'Sí, cancelar', style: 'destructive', onPress: onConfirm },
-    ]);
-  }
-}
-
 async function resolverDestinoTexto(textoDestino?: string): Promise<Coordenada | null> {
   if (!textoDestino) return null;
   const limpio = textoDestino.trim().toLowerCase();
   if (!limpio) return null;
+
+  if (
+    limpio === 'tambogrande' ||
+    limpio.includes('tambogrande centro') ||
+    limpio.includes('tambogrande central') ||
+    limpio.includes('plaza de tambogrande')
+  ) {
+    return { latitude: -4.9268, longitude: -80.3435 };
+  }
 
   for (const d of DESTINOS_VIAJE) {
     const nom = d.nombre.toLowerCase();
@@ -175,6 +180,12 @@ export default function ViajeChatScreen() {
   const [nuevoPrecio, setNuevoPrecio] = useState('');
   const [modalReporte, setModalReporte] = useState(false);
   const [motivoReporte, setMotivoReporte] = useState('');
+
+  // Estados para Cancelación con Motivo
+  const [modalCancelar, setModalCancelar] = useState(false);
+  const [motivoCancelSel, setMotivoCancelSel] = useState(MOTIVOS_CANCELACION[0]);
+  const [motivoCancelExtra, setMotivoCancelExtra] = useState('');
+  const [cancelando, setCancelando] = useState(false);
 
   // Estados para Calificación Obligatoria
   const [modalCalificar, setModalCalificar] = useState(false);
@@ -269,8 +280,44 @@ export default function ViajeChatScreen() {
   };
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
     if (!esChofer || !chatId) return;
+
+    if (Platform.OS === 'web') {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+      let ultimoEnvioWeb = 0;
+
+      const watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (!mountedRef.current || saliendoRef.current) return;
+          const coord = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          };
+          setChoferPos(coord);
+          setRegionMapa({
+            latitude: coord.latitude,
+            longitude: coord.longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
+          });
+
+          const ahora = Date.now();
+          if (ahora - ultimoEnvioWeb >= 5000) {
+            ultimoEnvioWeb = ahora;
+            updateDoc(doc(db, 'chats', chatId), {
+              choferLat: coord.latitude,
+              choferLng: coord.longitude,
+            }).catch(() => {});
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 4000, timeout: 10000 }
+      );
+
+      return () => {
+        navigator.geolocation.clearWatch(watchId);
+      };
+    }
 
     let interval: ReturnType<typeof setInterval>;
 
@@ -308,7 +355,7 @@ export default function ViajeChatScreen() {
         };
 
         actualizarGps();
-        interval = setInterval(actualizarGps, 8000);
+        interval = setInterval(actualizarGps, 6000);
       } catch {}
     })();
 
@@ -333,7 +380,16 @@ export default function ViajeChatScreen() {
           if (data.origenLat && data.origenLng) {
             setOrigen({ latitude: data.origenLat, longitude: data.origenLng });
           }
-          if (data.destinoLat && data.destinoLng) {
+
+          const destLower = String(data.destino || '').trim().toLowerCase();
+          const esTambograndeCentro =
+            destLower === 'tambogrande' ||
+            destLower.includes('tambogrande centro') ||
+            destLower.includes('tambogrande central');
+
+          if (esTambograndeCentro) {
+            setDestino({ latitude: -4.9268, longitude: -80.3435 });
+          } else if (data.destinoLat && data.destinoLng) {
             setDestino({ latitude: data.destinoLat, longitude: data.destinoLng });
           } else if (data.destino && !destinoResueltoRef.current) {
             destinoResueltoRef.current = true;
@@ -349,9 +405,12 @@ export default function ViajeChatScreen() {
 
           if (data.estado === 'cancelado' && !saliendoRef.current) {
             saliendoRef.current = true;
+            const motivoTexto = data.motivoCancelacion
+              ? `Motivo: ${data.motivoCancelacion}`
+              : 'La ruta volvió a quedar disponible.';
             router.replace('/(tabs)');
             setTimeout(() => {
-              mostrarAlerta('Viaje cancelado', 'La ruta fue cancelada y volviste al inicio.');
+              mostrarAlerta('Viaje cancelado', motivoTexto);
             }, 250);
           }
         }
@@ -436,6 +495,17 @@ export default function ViajeChatScreen() {
     [chatId, user, texto, enviando]
   );
 
+  const marcarLlegadaAlPunto = async () => {
+    if (!chatId) return;
+    if (esChofer) {
+      await updateDoc(doc(db, 'chats', chatId), {
+        choferLlegoPunto: true,
+        choferLlegoEn: serverTimestamp(),
+      }).catch(() => {});
+    }
+    await enviarMensaje('📍 ¡Ya estoy aquí en el punto de encuentro!');
+  };
+
   const marcarPasajeroRecogido = async () => {
     if (!chatId) return;
     try {
@@ -477,40 +547,110 @@ export default function ViajeChatScreen() {
     }
   };
 
-  const cancelarViaje = () => {
-    if (!chatId) return;
-    confirmarAccion(
-      'Cancelar viaje',
-      '¿Seguro que deseas cancelar este viaje? El registro quedará guardado.',
-      async () => {
-        saliendoRef.current = true;
-        const solId = (chatData as any)?.solicitudId;
-        try {
-          await updateDoc(doc(db, 'chats', chatId), {
-            estado: 'cancelado',
-            canceladoPor: user?.uid || 'usuario',
-            canceladoEn: serverTimestamp(),
-          });
+  const abrirModalCancelar = () => {
+    setMotivoCancelSel(MOTIVOS_CANCELACION[0]);
+    setMotivoCancelExtra('');
+    setModalCancelar(true);
+  };
 
-          if (solId) {
-            if (esChofer) {
-              await updateDoc(doc(db, 'solicitudes', solId), {
-                estado: 'abierta',
-                choferUid: null,
-                choferNombre: null,
-              }).catch(() => {});
-            } else {
-              await updateDoc(doc(db, 'solicitudes', solId), {
-                estado: 'cancelada',
-                canceladoPor: user?.uid || 'cliente',
-                fechaCancelacion: serverTimestamp(),
+  const confirmarCancelarConMotivo = async () => {
+    if (!chatId || cancelando) return;
+    setCancelando(true);
+    saliendoRef.current = true;
+    setModalCancelar(false);
+
+    const motivoFinal = motivoCancelExtra.trim()
+      ? `${motivoCancelSel} (${motivoCancelExtra.trim()})`
+      : motivoCancelSel;
+
+    const solId = (chatData as any)?.solicitudId;
+    const info = chatData as any;
+    const quienCancelaUid = user?.uid || 'usuario';
+    const clienteId = info?.clienteUid;
+    const choferAsignadoId = info?.choferUid;
+
+    await AsyncStorage.setItem(
+      'tamboruta_ultima_ruta_borrador',
+      JSON.stringify({
+        caserio: info?.origen || '',
+        destino: info?.destino || '',
+        referencia: info?.referencia || '',
+        precio: String(info?.precioAcordado ?? info?.precio ?? '6'),
+        origenLat: info?.origenLat ?? null,
+        origenLng: info?.origenLng ?? null,
+        destinoLat: info?.destinoLat ?? null,
+        destinoLng: info?.destinoLng ?? null,
+        guardadoEn: Date.now(),
+      })
+    ).catch(() => {});
+
+    try {
+      await addDoc(collection(db, 'chats', chatId, 'mensajes'), {
+        tipo: 'sistema',
+        texto: `⚠️ Viaje cancelado por ${esChofer ? 'el chofer' : 'el pasajero'}. Motivo: ${motivoFinal}`,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+
+      await updateDoc(doc(db, 'chats', chatId), {
+        estado: 'cancelado',
+        canceladoPor: quienCancelaUid,
+        motivoCancelacion: motivoFinal,
+        canceladoEn: serverTimestamp(),
+      });
+
+      if (solId) {
+        if (esChofer) {
+          await updateDoc(doc(db, 'solicitudes', solId), {
+            estado: 'abierta',
+            choferUid: null,
+            choferNombre: null,
+            ultimoMotivoCancelacion: motivoFinal,
+          }).catch(() => {});
+        } else {
+          // El cliente canceló: devolvemos su ruta a 'abierta' y marcamos al chofer de este viaje
+          // para que no acepte esta misma ruta, pero sí pueda tomar otras rutas
+          await updateDoc(doc(db, 'solicitudes', solId), {
+            estado: 'abierta',
+            choferUid: null,
+            choferNombre: null,
+            ultimoMotivoCancelacion: motivoFinal,
+            canceladoPor: quienCancelaUid,
+            fechaCancelacion: serverTimestamp(),
+            ...(choferAsignadoId
+              ? { choferesRechazadosEnRuta: arrayUnion(choferAsignadoId) }
+              : {}),
+          }).catch(() => {});
+
+          if (clienteId) {
+            const uSnap = await getDoc(doc(db, 'usuarios', clienteId)).catch(() => null);
+            const prevCancel = Number(uSnap?.data()?.cancelacionesViaje || 0);
+            const nuevasCancel = prevCancel + 1;
+
+            await updateDoc(doc(db, 'usuarios', clienteId), {
+              cancelacionesViaje: increment(1),
+            }).catch(() => {});
+
+            if (nuevasCancel > 3) {
+              await addDoc(collection(db, 'reportes'), {
+                tipo: 'cancelaciones_reiteradas',
+                viajeId: chatId,
+                reportanteUid: clienteId,
+                reportanteNombre: info?.clienteNombre || user?.nombre || 'Pasajero',
+                acusadoUid: clienteId,
+                acusadoNombre: info?.clienteNombre || user?.nombre || 'Pasajero',
+                cancelacionesAcumuladas: nuevasCancel,
+                motivo: `Superó 3 cancelaciones de ruta (${nuevasCancel} en total). Último motivo: ${motivoFinal}`,
+                estado: 'pendiente',
+                createdAt: serverTimestamp(),
               }).catch(() => {});
             }
           }
-        } catch {}
-        router.replace('/(tabs)');
+        }
       }
-    );
+    } catch {}
+
+    setCancelando(false);
+    router.replace('/(tabs)');
   };
 
   const iniciarFinalizarViaje = () => {
@@ -712,7 +852,9 @@ export default function ViajeChatScreen() {
             </Text>
             <Text style={{ fontSize: 11, color: '#6b7280' }}>
               {etapaActual === 'hacia_cliente'
-                ? 'Etapa 1: Chofer yendo al punto de recojo'
+                ? info?.choferLlegoPunto
+                  ? 'Etapa 1: Chofer en el punto de recojo ✓'
+                  : 'Etapa 1: Chofer yendo al punto de recojo'
                 : 'Etapa 2: Pasajero a bordo rumbo al destino'}
             </Text>
           </View>
@@ -756,14 +898,27 @@ export default function ViajeChatScreen() {
         >
           <View style={styles.actionsRow}>
             {esChofer && etapaActual === 'hacia_cliente' ? (
-              <Pressable onPress={marcarPasajeroRecogido} style={styles.btnPrimary}>
-                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>
-                  Ya recogí al pasajero
-                </Text>
-              </Pressable>
+              <>
+                {!info?.choferLlegoPunto && (
+                  <Pressable
+                    onPress={marcarLlegadaAlPunto}
+                    style={[styles.btnPrimary, { backgroundColor: '#0284c7' }]}
+                    disabled={enviando}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>
+                      Ya llegué al punto
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable onPress={marcarPasajeroRecogido} style={styles.btnPrimary}>
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>
+                    Ya recogí al pasajero
+                  </Text>
+                </Pressable>
+              </>
             ) : (
               <Pressable
-                onPress={() => enviarMensaje('📍 ¡Ya estoy aquí en el punto de encuentro!')}
+                onPress={marcarLlegadaAlPunto}
                 style={styles.btnPrimary}
                 disabled={enviando}
               >
@@ -774,7 +929,7 @@ export default function ViajeChatScreen() {
               <DollarSign color="#d97706" size={13} />
               <Text style={{ color: '#d97706', fontWeight: '800', fontSize: 11 }}>Tarifa</Text>
             </Pressable>
-            <Pressable onPress={cancelarViaje} style={styles.btnDanger}>
+            <Pressable onPress={abrirModalCancelar} style={styles.btnDanger}>
               <XCircle color="#dc2626" size={13} />
               <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 10 }}>Cancelar</Text>
             </Pressable>
@@ -885,6 +1040,85 @@ export default function ViajeChatScreen() {
           </View>
         </View>
       )}
+
+      {/* Modal Cancelar con Motivo */}
+      <Modal
+        visible={modalCancelar}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalCancelar(false)}
+      >
+        <View style={styles.overlay}>
+          <View style={styles.modalCard}>
+            <Text style={{ fontSize: 18, fontWeight: '800', color: '#dc2626', marginBottom: 4 }}>
+              ¿Por qué deseas cancelar?
+            </Text>
+            <Text style={{ fontSize: 12, color: '#4b5563', marginBottom: 12 }}>
+              {esChofer
+                ? 'Se avisará al pasajero y la ruta volverá a quedar disponible.'
+                : 'Tu ruta quedará abierta para otro chofer sin tener que volver a escribirla.'}
+            </Text>
+
+            {MOTIVOS_CANCELACION.map((mot) => {
+              const activa = motivoCancelSel === mot;
+              return (
+                <Pressable
+                  key={mot}
+                  onPress={() => setMotivoCancelSel(mot)}
+                  style={{
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    borderRadius: 12,
+                    marginBottom: 7,
+                    borderWidth: 1.5,
+                    borderColor: activa ? '#dc2626' : '#e5e7eb',
+                    backgroundColor: activa ? '#fef2f2' : '#f9fafb',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: activa ? '#991b1b' : '#111827',
+                    }}
+                  >
+                    {activa ? '● ' : '○ '}
+                    {mot}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            <TextInput
+              value={motivoCancelExtra}
+              onChangeText={setMotivoCancelExtra}
+              placeholder="Detalle adicional (opcional)..."
+              style={[styles.modalInput, { fontSize: 14, marginTop: 4 }]}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <Pressable onPress={() => setModalCancelar(false)} style={styles.btnCancel}>
+                <Text style={{ fontWeight: '700', color: '#6b7280' }}>Volver</Text>
+              </Pressable>
+              <Pressable
+                onPress={confirmarCancelarConMotivo}
+                disabled={cancelando}
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  backgroundColor: '#dc2626',
+                  borderRadius: 12,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '800', color: '#fff' }}>
+                  {cancelando ? 'Cancelando...' : 'Confirmar'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal Contraoferta */}
       <Modal visible={modalOferta} transparent animationType="fade" onRequestClose={() => setModalOferta(false)}>
