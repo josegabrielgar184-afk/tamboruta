@@ -53,7 +53,7 @@ import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 
-type AdminTab = 'membresias' | 'flash' | 'alertas' | 'equipo' | 'soporte' | 'config';
+type AdminTab = 'membresias' | 'flash' | 'alertas' | 'equipo' | 'soporte' | 'metricas' | 'config';
 
 const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
 
@@ -102,6 +102,7 @@ export default function AdminDashboardScreen() {
   const [pagosMes, setPagosMes] = useState<any[]>([]);
   const [solicitudesFlash, setSolicitudesFlash] = useState<any[]>([]);
   const [alertasReportes, setAlertasReportes] = useState<any[]>([]);
+  const [metricasHoy, setMetricasHoy] = useState<any>({});
   const prevMemCount = useRef(0);
   const prevFlashCount = useRef(0);
   const prevAlertasCount = useRef(0);
@@ -252,6 +253,11 @@ export default function AdminDashboardScreen() {
       setMensajesSoporte(lista);
     });
 
+    const hoyId = new Date().toISOString().slice(0, 10);
+    const unsubMetricas = onSnapshot(doc(db, 'metricas_diarias', hoyId), (d) => {
+      setMetricasHoy(d.exists() ? d.data() : {});
+    });
+
     return () => {
       unsubMem();
       unsubPagos();
@@ -262,6 +268,7 @@ export default function AdminDashboardScreen() {
       unsubVideo();
       unsubEnc();
       unsubSoporte();
+      unsubMetricas();
     };
   }, [tieneAcceso]);
 
@@ -718,7 +725,7 @@ export default function AdminDashboardScreen() {
               {esSuperAdmin ? 'Super Admin 👑' : 'Panel de Ayudante 🛡️'}
             </Text>
             <Text style={{ color: '#6b7280', fontSize: 12 }}>
-              Control de pagos, alertas (más de 3 cancelaciones), ayudantes y QR Yape
+              Control de pagos, métricas, alertas, ayudantes y QR Yape
             </Text>
           </View>
         </View>
@@ -831,6 +838,27 @@ export default function AdminDashboardScreen() {
               }}
             >
               Soporte ({mensajesSoporte.filter((m) => !m.atendido && !m.eliminado).length})
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setTab('metricas')}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 9,
+              borderRadius: 9,
+              alignItems: 'center',
+              backgroundColor: tab === 'metricas' ? '#0d9488' : 'transparent',
+            }}
+          >
+            <Text
+              style={{
+                fontWeight: '800',
+                fontSize: 11,
+                color: tab === 'metricas' ? '#fff' : '#4b5563',
+              }}
+            >
+              Métricas
             </Text>
           </Pressable>
 
@@ -1475,6 +1503,52 @@ export default function AdminDashboardScreen() {
               );
             })
           )}
+        </ScrollView>
+      ) : tab === 'metricas' ? (
+        <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
+          <Text style={{ fontSize: 16, fontWeight: '900', color: '#111827', marginBottom: 4 }}>
+            Visitas y Acciones de Hoy ({new Date().toISOString().slice(0, 10)})
+          </Text>
+          <Text style={{ color: '#6b7280', fontSize: 12, marginBottom: 14 }}>
+            Compara cuánto entran como invitado sin cuenta frente a usuarios registrados.
+          </Text>
+
+          <View style={{ backgroundColor: '#fff', borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#e5e7eb' }}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#059669' }}>👀 VISITAS POR SESIÓN HOY</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}>
+              <View>
+                <Text style={{ fontSize: 22, fontWeight: '900', color: '#111827' }}>
+                  {Number(metricasHoy.visita_sesion_invitado || 0)}
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6b7280' }}>Invitados</Text>
+              </View>
+              <View>
+                <Text style={{ fontSize: 22, fontWeight: '900', color: '#059669' }}>
+                  {Number(metricasHoy.visita_sesion_registrado || 0)}
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6b7280' }}>Registrados</Text>
+              </View>
+              <View>
+                <Text style={{ fontSize: 22, fontWeight: '900', color: '#0284c7' }}>
+                  {todosUsuarios.length}
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6b7280' }}>Total cuentas</Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={{ backgroundColor: '#fff', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#e5e7eb', gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827' }}>⚡ INTENCIÓN DE USO HOY</Text>
+            <Text style={{ fontSize: 13, color: '#374151' }}>
+              🛵 Clic &quot;Nueva solicitud de ruta&quot;: <Text style={{ fontWeight: '800' }}>{Number(metricasHoy.clic_pedir_moto_invitado || 0)} invitados</Text> · <Text style={{ fontWeight: '800', color: '#059669' }}>{Number(metricasHoy.clic_pedir_moto_registrado || 0)} registrados</Text>
+            </Text>
+            <Text style={{ fontSize: 13, color: '#374151' }}>
+              🏪 Clic &quot;Pedir / Reservar&quot; en Tienda: <Text style={{ fontWeight: '800' }}>{Number(metricasHoy.clic_reservar_tienda_invitado || 0)} invitados</Text> · <Text style={{ fontWeight: '800', color: '#059669' }}>{Number(metricasHoy.clic_reservar_tienda_registrado || 0)} registrados</Text>
+            </Text>
+            <Text style={{ fontSize: 13, color: '#374151' }}>
+              🔐 Clic &quot;Continuar con Google&quot;: <Text style={{ fontWeight: '800', color: '#0284c7' }}>{Number(metricasHoy.clic_login_google_invitado || 0)}</Text>
+            </Text>
+          </View>
         </ScrollView>
       ) : (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>

@@ -214,7 +214,6 @@ export default function TiendaScreen() {
   const [loading, setLoading] = useState(true);
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
 
-  // Referencia para rotación automática del carrusel Flash
   const flashScrollRef = useRef<any>(null);
   const flashIndexRef = useRef(0);
 
@@ -302,7 +301,6 @@ export default function TiendaScreen() {
   const flash = productosFiltrados.filter((p) => p.flash);
   const normales = productosFiltrados.filter((p) => !p.flash);
 
-  // Rotación automática sucesiva de las ofertas Flash cada 3.2 segundos
   useEffect(() => {
     flashIndexRef.current = 0;
     if (flash.length <= 1) return;
@@ -529,7 +527,12 @@ export default function TiendaScreen() {
   };
 
   const enviarReservaAntifraude = async () => {
-    if (!uid || !modalReserva || procesandoReserva) return;
+    if (!uid) {
+      setModalReserva(null);
+      router.push('/(auth)/login' as any);
+      return;
+    }
+    if (!modalReserva || procesandoReserva) return;
     const cant = Number(cantidadReserva);
     if (!cant || cant <= 0) {
       mostrarAlerta('Cantidad inválida', 'Ingresa una cantidad válida.');
@@ -631,7 +634,12 @@ export default function TiendaScreen() {
     productoId: string,
     productoNombre: string
   ) => {
-    if (!uid || uid === tiendaUid) return;
+    if (!uid) {
+      setModalMisPedidos(false);
+      router.push('/(auth)/login' as any);
+      return;
+    }
+    if (uid === tiendaUid) return;
     const infoLocal = tiendasInfo[tiendaUid];
     const nombreTienda = infoLocal?.nombreTienda || infoLocal?.nombre || 'Tienda Local';
 
@@ -684,7 +692,7 @@ export default function TiendaScreen() {
   };
 
   const renderCard = ({ item }: { item: Producto }) => {
-    const esMio = item.tiendaUid === uid;
+    const esMio = Boolean(uid) && item.tiendaUid === uid;
     const infoLocal = tiendasInfo[item.tiendaUid];
     const localAbierto = infoLocal?.tiendaAbierta !== false;
     const referenciaLocal = infoLocal?.referenciaTienda;
@@ -756,6 +764,10 @@ export default function TiendaScreen() {
           <View style={styles.cardActions}>
             <Pressable
               onPress={() => {
+                if (!uid) {
+                  router.push('/(auth)/login' as any);
+                  return;
+                }
                 if (!localAbierto) {
                   mostrarAlerta(
                     'Local Cerrado',
@@ -815,7 +827,7 @@ export default function TiendaScreen() {
             <ClipboardList color="#fff" size={16} />
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Mis Pedidos</Text>
           </Pressable>
-        ) : (
+        ) : Boolean(uid) ? (
           <Pressable
             onPress={() => setModalMisPedidos(true)}
             style={{
@@ -833,10 +845,9 @@ export default function TiendaScreen() {
               Mis Pedidos ({misPedidosCliente.length})
             </Text>
           </Pressable>
-        )}
+        ) : null}
       </View>
 
-      {/* Panel de Control del Comerciante */}
       {esTienda && (
         <View style={{ paddingHorizontal: 20, marginBottom: 10 }}>
           {membresiaVencida ? (
@@ -933,7 +944,6 @@ export default function TiendaScreen() {
         </View>
       )}
 
-      {/* Barra fija de Categorías */}
       <View
         style={{
           backgroundColor: '#fff',
@@ -1018,7 +1028,7 @@ export default function TiendaScreen() {
                   decelerationRate="fast"
                 >
                   {flash.map((p) => {
-                    const esMio = p.tiendaUid === uid;
+                    const esMio = Boolean(uid) && p.tiendaUid === uid;
                     const infoLocal = tiendasInfo[p.tiendaUid];
                     const localAbierto = infoLocal?.tiendaAbierta !== false;
 
@@ -1123,6 +1133,10 @@ export default function TiendaScreen() {
                           <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
                             <Pressable
                               onPress={() => {
+                                if (!uid) {
+                                  router.push('/(auth)/login' as any);
+                                  return;
+                                }
                                 if (!localAbierto) {
                                   mostrarAlerta('Local Cerrado', 'Esta tienda está cerrada ahora.');
                                   return;

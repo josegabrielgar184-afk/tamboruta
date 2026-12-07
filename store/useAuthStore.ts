@@ -3,6 +3,8 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInWithPopup,
+  GoogleAuthProvider,
   signOut,
   updateProfile,
   type User as FirebaseUser,
@@ -26,6 +28,7 @@ interface AuthState {
   inicializado: boolean;
   init: () => () => void;
   login: (email: string, password: string) => Promise<void>;
+  loginConGoogle: () => Promise<void>;
   registrar: (
     email: string,
     password: string,
@@ -66,6 +69,47 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const cred = await signInWithEmailAndPassword(auth, email, password);
       const perfil = await cargarPerfil(cred.user.uid, cred.user.email);
       set({ user: perfil, firebaseUser: cred.user });
+    } finally {
+      set({ loading: false });
+    }
+  },
+
+  loginConGoogle: async () => {
+    set({ loading: true });
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      const fbUser = cred.user;
+      const emailNorm = (fbUser.email || '').trim().toLowerCase();
+      const esAdmin = SUPERADMIN_EMAILS.includes(emailNorm);
+
+      let perfil = await cargarPerfil(fbUser.uid, fbUser.email);
+
+      if (!perfil) {
+        const nuevo: any = {
+          uid: fbUser.uid,
+          email: emailNorm,
+          nombre: fbUser.displayName || 'Usuario Google',
+          celular: '',
+          rol: esAdmin ? 'super_admin' : 'cliente',
+          esSuperAdmin: esAdmin,
+          caserio: 'CP3',
+          strikes: 0,
+          viajes_completados: 0,
+          calificacion_promedio: 5,
+          fecha_fin_prueba: null,
+          ventas_mural_mes: 0,
+        };
+        await setDoc(
+          doc(db, 'usuarios', fbUser.uid),
+          { ...nuevo, createdAt: serverTimestamp() },
+          { merge: true }
+        );
+        perfil = nuevo;
+      }
+
+      set({ user: perfil, firebaseUser: fbUser });
     } finally {
       set({ loading: false });
     }

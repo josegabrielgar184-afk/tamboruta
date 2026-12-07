@@ -64,12 +64,15 @@ export default function RootLayout() {
 
   const listoParaEntrar = inicializado || forzarEntrada;
 
-  // Guardia automático de sesión
+  // Guardia automático de sesión: permite modo invitado en Rutas y Tienda
   useEffect(() => {
     if (!listoParaEntrar) return;
-    const enAuth = segments[0] === '(auth)';
+    const rootSegment = segments[0];
+    const enAuth = rootSegment === '(auth)';
+    const esRutaPublica =
+      !rootSegment || rootSegment === '(tabs)' || rootSegment === 'tienda';
 
-    if (!user && !enAuth) {
+    if (!user && !enAuth && !esRutaPublica) {
       router.replace('/(auth)/login');
     } else if (user && enAuth) {
       router.replace('/(tabs)');

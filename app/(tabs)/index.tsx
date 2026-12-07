@@ -79,7 +79,7 @@ interface ContraOferta {
   createdAt?: any;
 }
 
-const TIEMPO_EXPIRACION_SOLICITUD_MS = 12 * 60 * 1000; // 12 minutos (entre 10 y 15 min)
+const TIEMPO_EXPIRACION_SOLICITUD_MS = 12 * 60 * 1000;
 const expiradasProcesadas = new Set<string>();
 
 const ZONA_DEFAULT = {
@@ -307,11 +307,9 @@ export default function RutasScreen() {
   );
   const [mensajeSupervisor, setMensajeSupervisor] = useState('');
 
-  // Video Promo / Novedad con Omitir y No volver a mostrar
   const [videoPromo, setVideoPromo] = useState<{ videoUrl: string; clave: string } | null>(null);
   const [modalVideoPromo, setModalVideoPromo] = useState(false);
 
-  // Encuesta Interactiva Real con opciones y votos
   const [encuesta, setEncuesta] = useState<any>(null);
   const [modalEncuesta, setModalEncuesta] = useState(false);
   const [opcionEncuestaSel, setOpcionEncuestaSel] = useState<string | null>(null);
@@ -350,7 +348,6 @@ export default function RutasScreen() {
   const [modalContraofertar, setModalContraofertar] = useState<Solicitud | null>(null);
   const [precioContraoferta, setPrecioContraoferta] = useState('');
 
-  // Modal Cancelar Solicitud con Motivo
   const [solicitudACancelar, setSolicitudACancelar] = useState<Solicitud | null>(null);
   const [motivoSolSel, setMotivoSolSel] = useState(MOTIVOS_CANCELACION_SOLICITUD[0]);
   const [motivoSolExtra, setMotivoSolExtra] = useState('');
@@ -533,7 +530,6 @@ export default function RutasScreen() {
     return () => clearInterval(intervalMotos);
   }, []);
 
-  // Carga Bienvenida, Video Novedad y Encuesta Activa
   useEffect(() => {
     AsyncStorage.getItem('tamboruta_onboarding_visto').then((visto) => {
       if (!visto) setModalBienvenida(true);
@@ -628,7 +624,7 @@ export default function RutasScreen() {
     }
     await addDoc(collection(db, 'soporte_supervisor'), {
       uid: uid || '',
-      nombre: perfil?.nombre || storeUser?.nombre || 'Usuario',
+      nombre: perfil?.nombre || storeUser?.nombre || 'Invitado / Usuario',
       mensaje: mensajeSupervisor.trim(),
       fecha: serverTimestamp(),
       atendido: false,
@@ -757,6 +753,10 @@ export default function RutasScreen() {
   };
 
   const abrirModalNuevaRuta = async () => {
+    if (!uid) {
+      router.push('/(auth)/login' as any);
+      return;
+    }
     setModalNuevo(true);
     await cargarBorradorRuta();
     detectarUbicacion(true);
@@ -816,7 +816,6 @@ export default function RutasScreen() {
     return unsub;
   }, []);
 
-  // Auto-limpieza de solicitudes abiertas sin respuesta después de 12 minutos (rango 10-15 min)
   useEffect(() => {
     solicitudesRaw.forEach((item) => {
       const creadoMs = getCreacionSolicitudMs(item);
@@ -954,7 +953,8 @@ export default function RutasScreen() {
 
   const crearSolicitud = async () => {
     if (!uid) {
-      mostrarAlerta('Sesión expirada', 'Por favor cierra la app y vuelve a entrar.');
+      setModalNuevo(false);
+      router.push('/(auth)/login' as any);
       return;
     }
 
@@ -1305,7 +1305,7 @@ export default function RutasScreen() {
     const s = item as any;
     if (filtroLista === 'compartidos') return s.modalidad === 'compartido';
     if (filtroLista === 'mandados') return Boolean(s.esMandado);
-    if (filtroLista === 'mias') return item.clienteUid === uid;
+    if (filtroLista === 'mias') return Boolean(uid) && item.clienteUid === uid;
     return true;
   });
 
@@ -1324,11 +1324,9 @@ export default function RutasScreen() {
         <View style={{ flex: 1, paddingRight: 10 }}>
           <Text style={{ fontSize: 26, fontWeight: '800', color: '#111827' }}>TamboRuta</Text>
           <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 1 }}>
-            {esClienteOtienda
+            {!esChofer
               ? 'CP3 · CP2 · Hualtaco · CP11 · CP12 · Tambogrande'
-              : esChofer
-                ? `${solicitudes.length} solicitudes visibles (${planChofer.toUpperCase()})`
-                : 'Zona activa'}
+              : `${solicitudes.length} solicitudes visibles (${planChofer.toUpperCase()})`}
           </Text>
         </View>
 
@@ -1338,8 +1336,7 @@ export default function RutasScreen() {
         </Pressable>
       </View>
 
-      {/* Cinta rápida de Ofertas Flash para Pasajeros */}
-      {esClienteOtienda && ofertasFlashHome.length > 0 && (
+      {!esChofer && ofertasFlashHome.length > 0 && (
         <Pressable
           onPress={() => router.push('/(tabs)/tienda' as any)}
           style={styles.flashHomeBanner}
@@ -1509,7 +1506,7 @@ export default function RutasScreen() {
         </View>
       )}
 
-      {esClienteOtienda && (
+      {(!uid || esClienteOtienda) && (
         <View style={{ paddingHorizontal: 20, marginBottom: 10 }}>
           <Pressable
             onPress={abrirModalNuevaRuta}
@@ -1532,7 +1529,6 @@ export default function RutasScreen() {
         </View>
       )}
 
-      {/* Barra de filtros + ocultar mapa */}
       <View
         style={{
           flexDirection: 'row',
@@ -1570,7 +1566,7 @@ export default function RutasScreen() {
               📦 Mandados
             </Text>
           </Pressable>
-          {!esChofer && (
+          {!esChofer && Boolean(uid) && (
             <Pressable
               onPress={() => setFiltroLista('mias')}
               style={[styles.filterChip, filtroLista === 'mias' && styles.filterChipActivo]}
@@ -1674,7 +1670,7 @@ export default function RutasScreen() {
                   <Text style={{ fontSize: 18, fontWeight: '800', color: '#059669' }}>
                     S/ {monto}
                   </Text>
-                  {item.clienteUid === uid && (
+                  {Boolean(uid) && item.clienteUid === uid && (
                     <Pressable
                       onPress={() => eliminarSolicitud(item.id)}
                       disabled={eliminandoId === item.id}

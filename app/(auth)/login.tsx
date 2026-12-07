@@ -13,10 +13,19 @@ import { useRouter } from 'expo-router';
 import { CheckCircle, ShieldCheck, Phone, Eye, EyeOff } from 'lucide-react-native';
 import { useAuthStore } from '@/store/useAuthStore';
 
+function mostrarAlerta(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web') {
+    window.alert(`${titulo}: ${mensaje}`);
+  } else {
+    Alert.alert(titulo, mensaje);
+  }
+}
+
 export default function LoginScreen() {
   const router = useRouter();
   const login = useAuthStore((s) => s.login);
   const registrar = useAuthStore((s) => s.registrar);
+  const loginConGoogle = useAuthStore((s: any) => s.loginConGoogle);
   const loading = useAuthStore((s) => s.loading);
 
   const [modo, setModo] = useState<'login' | 'registro'>('login');
@@ -31,12 +40,26 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const mostrarMarcoLegal = () => {
-    Alert.alert(
+    mostrarAlerta(
       'Términos y Seguridad Comunal',
-      '1. Intermediario Tecnológico: TamboRuta es una herramienta digital que conecta vecinos, comercios y transportistas independientes en Tambogrande y sus centros poblados.\n\n' +
-        '2. Uso de Plataforma: Las suscripciones son exclusivamente por el uso del software y visibilidad digital; la aplicación no cobra cupos en paraderos físicos ni obliga a nadie.\n\n' +
-        '3. Verificación: Los documentos (DNI/Placa) se solicitan únicamente como filtro interno de seguridad vecinal. Cada usuario es responsable de verificar la placa antes de abordar.'
+      '1. Intermediario Tecnológico: TamboRuta conecta vecinos, comercios y transportistas independientes en Tambogrande y sus caseríos.\n\n' +
+        '2. Uso de Plataforma: Las suscripciones son exclusivamente por el uso del software y visibilidad digital; no se cobran cupos en paraderos físicos.\n\n' +
+        '3. Verificación: Los datos y documentos se solicitan como filtro interno de seguridad vecinal. Verifica siempre la placa antes de abordar.'
     );
+  };
+
+  const handleGoogle = async () => {
+    setError(null);
+    if (!loginConGoogle) {
+      setError('Falta configurar loginConGoogle en useAuthStore.');
+      return;
+    }
+    try {
+      await loginConGoogle();
+      router.replace('/(tabs)');
+    } catch (e: any) {
+      setError(mensajeAuth(e));
+    }
   };
 
   const handleSubmit = async () => {
@@ -79,8 +102,8 @@ export default function LoginScreen() {
       behavior={Platform.OS === 'web' ? undefined : 'padding'}
       style={{ flex: 1, backgroundColor: '#f9fafb' }}
     >
-      <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 60 }}>
-        <View style={{ alignItems: 'center', marginBottom: 28 }}>
+      <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 48, paddingBottom: 48 }}>
+        <View style={{ alignItems: 'center', marginBottom: 24 }}>
           <View
             style={{
               width: 64,
@@ -97,10 +120,51 @@ export default function LoginScreen() {
           <Text style={{ fontSize: 28, fontWeight: '800', color: '#111827' }}>
             TamboRuta
           </Text>
-          <Text style={{ fontSize: 15, color: '#6b7280', marginTop: 4 }}>
+          <Text style={{ fontSize: 15, color: '#6b7280', marginTop: 4, textAlign: 'center' }}>
             Transporte, tienda y comunidad local
           </Text>
         </View>
+
+        {/* Botón rápido de Google en 1 toque */}
+        <Pressable
+          onPress={handleGoogle}
+          disabled={loading}
+          style={{
+            backgroundColor: '#fff',
+            borderWidth: 1.5,
+            borderColor: '#d1d5db',
+            paddingVertical: 14,
+            borderRadius: 16,
+            alignItems: 'center',
+            marginBottom: 14,
+            flexDirection: 'row',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <Text style={{ fontSize: 17, fontWeight: '900', color: '#111827' }}>G</Text>
+          <Text style={{ color: '#111827', fontWeight: '800', fontSize: 15 }}>
+            {loading ? 'Conectando...' : 'Continuar con Google'}
+          </Text>
+        </Pressable>
+
+        {/* Seguir mirando sin cuenta */}
+        <Pressable
+          onPress={() => router.replace('/(tabs)')}
+          style={{
+            paddingVertical: 10,
+            borderRadius: 12,
+            alignItems: 'center',
+            marginBottom: 18,
+            backgroundColor: '#ecfdf5',
+            borderWidth: 1,
+            borderColor: '#a7f3d0',
+          }}
+        >
+          <Text style={{ color: '#065f46', fontWeight: '800', fontSize: 13 }}>
+            👀 Seguir viendo tiendas y rutas como invitado
+          </Text>
+        </Pressable>
 
         <View
           style={{
@@ -152,7 +216,12 @@ export default function LoginScreen() {
                 🎁 30 días gratis al crear tu cuenta en TamboRuta
               </Text>
             </View>
-            <Campo label="Nombre completo" value={nombre} onChange={setNombre} placeholder="Tu nombre y apellido" />
+            <Campo
+              label="Nombre completo"
+              value={nombre}
+              onChange={setNombre}
+              placeholder="Tu nombre y apellido"
+            />
             <Campo
               label="Celular"
               value={celular}
@@ -203,7 +272,11 @@ export default function LoginScreen() {
               style={{ flex: 1, paddingVertical: 14, fontSize: 16, color: '#111827' }}
             />
             <Pressable onPress={() => setVerPassword(!verPassword)} style={{ padding: 4 }}>
-              {verPassword ? <EyeOff color="#6b7280" size={20} /> : <Eye color="#6b7280" size={20} />}
+              {verPassword ? (
+                <EyeOff color="#6b7280" size={20} />
+              ) : (
+                <Eye color="#6b7280" size={20} />
+              )}
             </Pressable>
           </View>
         </View>
@@ -251,13 +324,23 @@ export default function LoginScreen() {
           }}
         >
           <Text style={{ color: '#fff', fontWeight: '800', fontSize: 17 }}>
-            {loading ? 'Procesando...' : modo === 'login' ? 'Ingresar' : 'Crear cuenta (30 días gratis)'}
+            {loading
+              ? 'Procesando...'
+              : modo === 'login'
+                ? 'Ingresar'
+                : 'Crear cuenta (30 días gratis)'}
           </Text>
         </Pressable>
 
         <Text
           onPress={mostrarMarcoLegal}
-          style={{ textAlign: 'center', color: '#6b7280', fontSize: 12, marginTop: 20, lineHeight: 18 }}
+          style={{
+            textAlign: 'center',
+            color: '#6b7280',
+            fontSize: 12,
+            marginTop: 20,
+            lineHeight: 18,
+          }}
         >
           Al continuar confirmas ser mayor de 18 años.{'\n'}
           TamboRuta actúa solo como intermediario tecnológico.
@@ -354,6 +437,7 @@ function CheckLegal({
 
 function mensajeAuth(e: any): string {
   const code = e?.code ?? '';
+  if (code.includes('popup-closed-by-user')) return 'Cerraste la ventana de Google antes de entrar.';
   if (code.includes('invalid-credential') || code.includes('wrong-password'))
     return 'Correo o contraseña incorrectos.';
   if (code.includes('email-already-in-use')) return 'Ese correo ya está registrado.';
