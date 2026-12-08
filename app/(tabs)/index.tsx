@@ -55,6 +55,7 @@ import {
   BarChart3,
 } from 'lucide-react-native';
 import { db, auth } from '@/lib/firebase';
+import { obtenerDisponibilidadParadero } from '@/lib/metricas';
 import { MapaZona, MapaSelector, MotoCercana } from '@/components/MapaZona';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
@@ -357,6 +358,7 @@ export default function RutasScreen() {
   const [aceptandoId, setAceptandoId] = useState<string | null>(null);
   const [buscandoNombreLugar, setBuscandoNombreLugar] = useState(false);
   const [eliminandoId, setEliminandoId] = useState<string | null>(null);
+  const [avisoEnvioRuta, setAvisoEnvioRuta] = useState<string | null>(null);
 
   const [origenTexto, setOrigenTexto] = useState('');
   const [destino, setDestino] = useState('');
@@ -427,6 +429,7 @@ export default function RutasScreen() {
   const esChofer = rolActual === 'chofer';
   const esClienteOtienda =
     rolActual === 'pasajero' || rolActual === 'cliente' || rolActual === 'tienda';
+  const disponibilidadCP3 = obtenerDisponibilidadParadero(motosEnLinea.length);
 
   const planChofer = (perfil?.plan || 'plata').toLowerCase();
   const retrasoSegundosChofer =
@@ -979,6 +982,12 @@ export default function RutasScreen() {
     let destinoFinal = destinoCoord;
 
     setModalNuevo(false);
+    setAvisoEnvioRuta(
+      `✓ Solicitud enviada a ${destinoTextoLimpio} · Alertando a choferes de ${
+        origenTextoLimpio || perfil?.caserio || 'CP3'
+      }...`
+    );
+    setTimeout(() => setAvisoEnvioRuta(null), 6000);
 
     if (!destinoFinal) {
       destinoFinal = await geocodificarTextoDestino(destinoTextoLimpio);
@@ -1335,6 +1344,49 @@ export default function RutasScreen() {
           <Text style={{ fontWeight: '800', color: '#065f46', fontSize: 12 }}>Guía</Text>
         </Pressable>
       </View>
+
+      {!esChofer && (
+        <View
+          style={{
+            marginHorizontal: 20,
+            marginBottom: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: '#ecfdf5',
+            borderWidth: 1,
+            borderColor: '#a7f3d0',
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+          }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '800', color: '#065f46' }}>
+            🛵 {disponibilidadCP3.estadoTexto}
+          </Text>
+          <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
+            👀 {disponibilidadCP3.usuariosEnLinea}{' '}
+            {disponibilidadCP3.usuariosEnLinea === 1 ? 'persona viendo' : 'personas viendo'}
+          </Text>
+        </View>
+      )}
+
+      {avisoEnvioRuta && (
+        <View
+          style={{
+            marginHorizontal: 20,
+            marginBottom: 8,
+            backgroundColor: '#111827',
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+          }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '800', color: '#34d399' }}>
+            {avisoEnvioRuta}
+          </Text>
+        </View>
+      )}
 
       {!esChofer && ofertasFlashHome.length > 0 && (
         <Pressable

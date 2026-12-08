@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { CheckCircle, ShieldCheck, Phone, Eye, EyeOff } from 'lucide-react-native';
 import { useAuthStore } from '@/store/useAuthStore';
+import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -19,6 +20,13 @@ function mostrarAlerta(titulo: string, mensaje: string) {
   } else {
     Alert.alert(titulo, mensaje);
   }
+}
+
+function mapearRolMetrica(rol?: string): RolMetrica {
+  if (rol === 'chofer') return 'chofer';
+  if (rol === 'tienda' || rol === 'vendedor') return 'vendedor';
+  if (rol === 'admin' || rol === 'super_admin' || rol === 'superadmin') return 'admin';
+  return 'cliente';
 }
 
 export default function LoginScreen() {
@@ -50,16 +58,24 @@ export default function LoginScreen() {
 
   const handleGoogle = async () => {
     setError(null);
+    registrarMetrica('clic_login_google', true, false, 'invitado');
     if (!loginConGoogle) {
       setError('Falta configurar loginConGoogle en useAuthStore.');
       return;
     }
     try {
       await loginConGoogle();
+      const u = (useAuthStore.getState() as any)?.user;
+      registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
       router.replace('/(tabs)');
     } catch (e: any) {
       setError(mensajeAuth(e));
     }
+  };
+
+  const handleInvitado = () => {
+    registrarMetrica('visita_sesion', true, true, 'invitado');
+    router.replace('/(tabs)');
   };
 
   const handleSubmit = async () => {
@@ -83,6 +99,8 @@ export default function LoginScreen() {
       }
       try {
         await registrar(email, password, { nombre, celular, caserio });
+        const u = (useAuthStore.getState() as any)?.user;
+        registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
         router.replace('/(tabs)');
       } catch (e: any) {
         setError(mensajeAuth(e));
@@ -91,6 +109,8 @@ export default function LoginScreen() {
     }
     try {
       await login(email, password);
+      const u = (useAuthStore.getState() as any)?.user;
+      registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
       router.replace('/(tabs)');
     } catch (e: any) {
       setError(mensajeAuth(e));
@@ -150,7 +170,7 @@ export default function LoginScreen() {
 
         {/* Seguir mirando sin cuenta */}
         <Pressable
-          onPress={() => router.replace('/(tabs)')}
+          onPress={handleInvitado}
           style={{
             paddingVertical: 10,
             borderRadius: 12,

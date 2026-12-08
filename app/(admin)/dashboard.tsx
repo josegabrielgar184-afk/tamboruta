@@ -11,13 +11,16 @@ import {
   TextInput,
   Switch,
   Platform,
+  Linking,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import {
   collection,
   query,
   where,
   onSnapshot,
+  getDoc,
   doc,
   updateDoc,
   setDoc,
@@ -45,6 +48,9 @@ import {
   Trash2,
   CheckCheck,
   Ban,
+  Phone,
+  Send,
+  RefreshCw,
 } from 'lucide-react-native';
 import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
@@ -53,9 +59,41 @@ import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 
-type AdminTab = 'membresias' | 'flash' | 'alertas' | 'equipo' | 'soporte' | 'metricas' | 'config';
+type AdminTab =
+  | 'despacho'
+  | 'membresias'
+  | 'flash'
+  | 'alertas'
+  | 'equipo'
+  | 'soporte'
+  | 'metricas'
+  | 'config';
+
+interface ChoferAliado {
+  id: string;
+  nombre: string;
+  telefono: string;
+}
 
 const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
+
+function getFechaPeruHoy(): string {
+  const ahora = new Date();
+  const utcMs = ahora.getTime() + ahora.getTimezoneOffset() * 60000;
+  const peru = new Date(utcMs - 5 * 3600000);
+  const yyyy = peru.getFullYear();
+  const mm = String(peru.getMonth() + 1).padStart(2, '0');
+  const dd = String(peru.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function normalizarTelefonoPe(tel: string): string {
+  const soloDigitos = (tel || '').replace(/\D/g, '');
+  if (!soloDigitos) return '';
+  if (soloDigitos.startsWith('51') && soloDigitos.length >= 11) return soloDigitos;
+  if (soloDigitos.length === 9) return `51${soloDigitos}`;
+  return soloDigitos;
+}
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -94,15 +132,24 @@ export default function AdminDashboardScreen() {
     .trim()
     .toLowerCase();
 
-  const [tab, setTab] = useState<AdminTab>('membresias');
+  const [tab, setTab] = useState<AdminTab>('despacho');
   const [loading, setLoading] = useState(true);
   const [modalImagen, setModalImagen] = useState<string | null>(null);
+
+  // Despacho temporal (apagable cuando ya no se necesite)
+  const [despachoHabilitado, setDespachoHabilitado] = useState(true);
+  const [solicitudesAbiertas, setSolicitudesAbiertas] = useState<any[]>([]);
+  const [choferesAliados, setChoferesAliados] = useState<ChoferAliado[]>([]);
+  const [choferSeleccionadoId, setChoferSeleccionadoId] = useState<string>('');
+  const [nuevoChoferNombre, setNuevoChoferNombre] = useState('');
+  const [nuevoChoferTelefono, setNuevoChoferTelefono] = useState('');
 
   const [solicitudesMembresia, setSolicitudesMembresia] = useState<any[]>([]);
   const [pagosMes, setPagosMes] = useState<any[]>([]);
   const [solicitudesFlash, setSolicitudesFlash] = useState<any[]>([]);
   const [alertasReportes, setAlertasReportes] = useState<any[]>([]);
   const [metricasHoy, setMetricasHoy] = useState<any>({});
+  const [cargandoMetricaManual, setCargandoMetricaManual] = useState(false);
   const prevMemCount = useRef(0);
   const prevFlashCount = useRef(0);
   const prevAlertasCount = useRef(0);
@@ -149,7 +196,122 @@ export default function AdminDashboardScreen() {
   const puedeFlash = esSuperAdmin || permisosUser.aprobarFlash !== false;
 
   useEffect(() => {
+    AsyncStorage.getItem('tamboruta_despacho_temporal_activo').then((val) => {
+      if (val === 'false') setDespachoHabilitado(false);
+    });
+    AsyncStorage.getItem('tamboruta_choferes_aliados').then((raw) => {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setChoferesAliados(parsed);
+          if (parsed[0]?.id) setChoferSeleccionadoId(parsed[0].id);
+        }
+      } catch {}
+    });
+  }, []);
+
+  const toggleDespachoTemporal = async (valor: boolean) => {
+    setDespachoHabilitado(valor);
+    await AsyncStorage.setItem('tamboruta_despacho_temporal_activo', String(valor)).catch(() => {});
+  };
+
+  const agregarChoferAliado = async () => {
+    const nombreLimpio = nuevoChoferNombre.trim();
+    const telLimpio = normalizarTelefonoPe(nuevoChoferTelefono);
+    if (!nombreLimpio || telLimpio.length < 9) {
+      mostrarAlerta('Datos incompletos', 'Ingresa el nombre y celular válido del chofer aliado.');
+      return;
+    }
+    const nuevaLista: ChoferAliado[] = [
+      ...choferesAliados,
+      { id: String(Date.now()), nombre: nombreLimpio, telefono: telLimpio },
+    ];
+    setChoferesAliados(nuevaLista);
+    setChoferSeleccionadoId(nuevaLista[nuevaLista.length - 1].id);
+    setNuevoChoferNombre('');
+    setNuevoChoferTelefono('');
+    await AsyncStorage.setItem('tamboruta_choferes_aliados', JSON.stringify(nuevaLista)).catch(
+      () => {}
+    );
+  };
+
+  const quitarChoferAliado = async (id: string) => {
+    const nuevaLista = choferesAliados.filter((c) => c.id !== id);
+    setChoferesAliados(nuevaLista);
+    if (choferSeleccionadoId === id) {
+      setChoferSeleccionadoId(nuevaLista[0]?.id || '');
+    }
+    await AsyncStorage.setItem('tamboruta_choferes_aliados', JSON.stringify(nuevaLista)).catch(
+      () => {}
+    );
+  };
+
+  const getChoferParaDespacho = (sol: any): ChoferAliado | null => {
+    if (choferSeleccionadoId) {
+      const found = choferesAliados.find((c) => c.id === choferSeleccionadoId);
+      if (found) return found;
+    }
+    if (choferesAliados.length > 0) return choferesAliados[0];
+    if (sol?.choferTelefono) {
+      return {
+        id: 'sol_chofer',
+        nombre: sol.choferNombre || 'Chofer',
+        telefono: normalizarTelefonoPe(sol.choferTelefono),
+      };
+    }
+    return null;
+  };
+
+  const despacharPorWhatsApp = (sol: any) => {
+    const chofer = getChoferParaDespacho(sol);
+    if (!chofer?.telefono) {
+      mostrarAlerta('Sin chofer aliado', 'Agrega primero el nombre y celular de un chofer aliado.');
+      return;
+    }
+    const monto = sol.precio ?? sol.precioOferta ?? 0;
+    const texto = `Hola ${chofer.nombre}, carrera Tamboruta: recoger en ${sol.caserio || 'CP3'} (${
+      sol.referencia || 'sin referencia'
+    }) hacia ${sol.destino}. Pasajero: ${sol.clienteNombre || 'Cliente'}${
+      sol.clienteTelefono ? ` (${sol.clienteTelefono})` : ''
+    } · Tarifa: S/ ${monto}. ¿Vas?`;
+    const url = `https://wa.me/${chofer.telefono}?text=${encodeURIComponent(texto)}`;
+    Linking.openURL(url).catch(() => mostrarAlerta('Error', 'No se pudo abrir WhatsApp.'));
+  };
+
+  const llamarChoferDespacho = (sol: any) => {
+    const chofer = getChoferParaDespacho(sol);
+    if (!chofer?.telefono) {
+      mostrarAlerta('Sin chofer aliado', 'Agrega primero el nombre y celular de un chofer aliado.');
+      return;
+    }
+    Linking.openURL(`tel:+${chofer.telefono}`).catch(() =>
+      mostrarAlerta('Error', 'No se pudo iniciar la llamada.')
+    );
+  };
+
+  const actualizarMetricaHoyManual = async () => {
+    setCargandoMetricaManual(true);
+    try {
+      const hoyId = getFechaPeruHoy();
+      const snap = await getDoc(doc(db, 'metricas_diarias', hoyId));
+      setMetricasHoy(snap.exists() ? snap.data() : {});
+    } catch {
+      mostrarAlerta('Aviso', 'No se pudo actualizar la métrica.');
+    } finally {
+      setCargandoMetricaManual(false);
+    }
+  };
+
+  useEffect(() => {
     if (!tieneAcceso) return;
+
+    const qSolAbiertas = query(collection(db, 'solicitudes'), where('estado', '==', 'abierta'));
+    const unsubSol = onSnapshot(qSolAbiertas, (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      setSolicitudesAbiertas(lista);
+    });
 
     const qMem = query(
       collection(db, 'solicitudes_membresia'),
@@ -172,7 +334,7 @@ export default function AdminDashboardScreen() {
       () => setLoading(false)
     );
 
-    const mesActual = new Date().toISOString().slice(0, 7);
+    const mesActual = getFechaPeruHoy().slice(0, 7);
     const qPagos = query(
       collection(db, 'solicitudes_membresia'),
       where('estado', '==', 'aprobada')
@@ -244,21 +406,19 @@ export default function AdminDashboardScreen() {
       setEncuestasLista(lista);
     });
 
-    const qSoporte = query(
-      collection(db, 'soporte_supervisor'),
-      orderBy('fecha', 'desc')
-    );
+    const qSoporte = query(collection(db, 'soporte_supervisor'), orderBy('fecha', 'desc'));
     const unsubSoporte = onSnapshot(qSoporte, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       setMensajesSoporte(lista);
     });
 
-    const hoyId = new Date().toISOString().slice(0, 10);
-    const unsubMetricas = onSnapshot(doc(db, 'metricas_diarias', hoyId), (d) => {
-      setMetricasHoy(d.exists() ? d.data() : {});
-    });
+    const hoyId = getFechaPeruHoy();
+    getDoc(doc(db, 'metricas_diarias', hoyId))
+      .then((d) => setMetricasHoy(d.exists() ? d.data() : {}))
+      .catch(() => {});
 
     return () => {
+      unsubSol();
       unsubMem();
       unsubPagos();
       unsubFlash();
@@ -268,7 +428,6 @@ export default function AdminDashboardScreen() {
       unsubVideo();
       unsubEnc();
       unsubSoporte();
-      unsubMetricas();
     };
   }, [tieneAcceso]);
 
@@ -507,12 +666,7 @@ export default function AdminDashboardScreen() {
         },
         { merge: true }
       );
-      mostrarAlerta(
-        'Video guardado',
-        videoPromoActivo
-          ? 'Activado en tu cuenta Super Admin.'
-          : 'Desactivado.'
-      );
+      mostrarAlerta('Video guardado', videoPromoActivo ? 'Activado.' : 'Desactivado.');
     } catch (e: any) {
       mostrarAlerta('Error', e?.message || 'No se pudo guardar.');
     } finally {
@@ -555,7 +709,10 @@ export default function AdminDashboardScreen() {
         },
         { merge: true }
       );
-      mostrarAlerta('Guardado', 'Tu QR, número de Yape y guía visual ya están activos en toda la app.');
+      mostrarAlerta(
+        'Guardado',
+        'Tu QR, número de Yape y guía visual ya están activos en toda la app.'
+      );
     } catch (e: any) {
       mostrarAlerta('Error', e?.message || 'No se pudo guardar.');
     } finally {
@@ -570,7 +727,10 @@ export default function AdminDashboardScreen() {
       return;
     }
     if (tipoEncuesta === 'cerrada' && (!opcion1.trim() || !opcion2.trim())) {
-      mostrarAlerta('Faltan datos', 'Escribe al menos 2 opciones de respuesta para la encuesta cerrada.');
+      mostrarAlerta(
+        'Faltan datos',
+        'Escribe al menos 2 opciones de respuesta para la encuesta cerrada.'
+      );
       return;
     }
     setCreandoEncuesta(true);
@@ -606,7 +766,10 @@ export default function AdminDashboardScreen() {
       setOpcion1('');
       setOpcion2('');
       setOpcion3('');
-      mostrarAlerta('Encuesta semanal publicada', `Semana ${semanaActual}. Los usuarios la verán al abrir TamboRuta.`);
+      mostrarAlerta(
+        'Encuesta semanal publicada',
+        `Semana ${semanaActual}. Los usuarios la verán al abrir TamboRuta.`
+      );
     } catch (e: any) {
       mostrarAlerta('Error', e?.message || 'No se pudo crear la encuesta.');
     } finally {
@@ -634,15 +797,11 @@ export default function AdminDashboardScreen() {
   };
 
   const eliminarMensajeSoporte = (solId: string) => {
-    confirmarAccion(
-      'Eliminar consulta',
-      '¿Seguro que deseas eliminar este mensaje?',
-      () => {
-        updateDoc(doc(db, 'soporte_supervisor', solId), {
-          eliminado: true,
-        }).catch(() => {});
-      }
-    );
+    confirmarAccion('Eliminar consulta', '¿Seguro que deseas eliminar este mensaje?', () => {
+      updateDoc(doc(db, 'soporte_supervisor', solId), {
+        eliminado: true,
+      }).catch(() => {});
+    });
   };
 
   if (!tieneAcceso) {
@@ -681,7 +840,23 @@ export default function AdminDashboardScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u) => u.rol === 'chofer' && u.estadoVerificacion === 'pendiente'
   );
+  const choferesEnLineaReales = todosUsuarios.filter(
+    (u) => u.rol === 'chofer' && u.enLinea === true
+  );
   const alertasPendientes = alertasReportes.filter((r) => r.estado !== 'resuelto');
+
+  const rolesContados = {
+    invitado: Number(metricasHoy['roles.invitado'] ?? metricasHoy.roles?.invitado ?? 0),
+    cliente: Number(metricasHoy['roles.cliente'] ?? metricasHoy.roles?.cliente ?? 0),
+    chofer: Number(metricasHoy['roles.chofer'] ?? metricasHoy.roles?.chofer ?? 0),
+    vendedor: Number(metricasHoy['roles.vendedor'] ?? metricasHoy.roles?.vendedor ?? 0),
+  };
+
+  const horasActivas = Array.from({ length: 24 }, (_, h) => {
+    const key = String(h).padStart(2, '0');
+    const cant = Number(metricasHoy[`horas.${key}`] ?? metricasHoy.horas?.[key] ?? 0);
+    return { hora: `${key}:00`, cant };
+  }).filter((item) => item.cant > 0);
 
   const usuariosFiltrados = todosUsuarios.filter((u) => {
     if (u.id === user?.uid) return false;
@@ -725,7 +900,7 @@ export default function AdminDashboardScreen() {
               {esSuperAdmin ? 'Super Admin 👑' : 'Panel de Ayudante 🛡️'}
             </Text>
             <Text style={{ color: '#6b7280', fontSize: 12 }}>
-              Control de pagos, métricas, alertas, ayudantes y QR Yape
+              Despacho temporal, métricas reales, pagos y alertas
             </Text>
           </View>
         </View>
@@ -736,6 +911,27 @@ export default function AdminDashboardScreen() {
           style={{ backgroundColor: '#f3f4f6', borderRadius: 12, paddingVertical: 3 }}
           contentContainerStyle={{ paddingHorizontal: 6, gap: 3 }}
         >
+          <Pressable
+            onPress={() => setTab('despacho')}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 9,
+              borderRadius: 9,
+              alignItems: 'center',
+              backgroundColor: tab === 'despacho' ? '#16a34a' : 'transparent',
+            }}
+          >
+            <Text
+              style={{
+                fontWeight: '800',
+                fontSize: 11,
+                color: tab === 'despacho' ? '#fff' : '#4b5563',
+              }}
+            >
+              Despacho ({solicitudesAbiertas.length})
+            </Text>
+          </Pressable>
+
           <Pressable
             onPress={() => setTab('membresias')}
             style={{
@@ -889,13 +1085,264 @@ export default function AdminDashboardScreen() {
 
       {loading ? (
         <ActivityIndicator color="#059669" style={{ marginTop: 40 }} />
+      ) : tab === 'despacho' ? (
+        <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 14,
+              borderWidth: 1,
+              borderColor: despachoHabilitado ? '#86efac' : '#e5e7eb',
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ fontSize: 15, fontWeight: '900', color: '#111827' }}>
+                  Despacho Puente WhatsApp / Llamada (Temporal)
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                  {despachoHabilitado
+                    ? 'Activo para el arranque en CP3. Apágalo cuando la app camine sola.'
+                    : 'Pausado. Ya no se usa el puente manual por WhatsApp/llamada.'}
+                </Text>
+              </View>
+              <Switch value={despachoHabilitado} onValueChange={toggleDespachoTemporal} />
+            </View>
+          </View>
+
+          {!despachoHabilitado ? (
+            <View
+              style={{
+                backgroundColor: '#fff',
+                borderRadius: 16,
+                padding: 24,
+                alignItems: 'center',
+                borderWidth: 1,
+                borderColor: '#e5e7eb',
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: '800', color: '#374151' }}>
+                Despacho temporal desactivado
+              </Text>
+              <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4, textAlign: 'center' }}>
+                Puedes volver a encender el interruptor de arriba en cualquier momento si lo necesitas.
+              </Text>
+            </View>
+          ) : (
+            <>
+              <View
+                style={{
+                  backgroundColor: '#fff',
+                  borderRadius: 16,
+                  padding: 14,
+                  marginBottom: 14,
+                  borderWidth: 1,
+                  borderColor: '#e5e7eb',
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
+                  Choferes aliados de CP3 para avisar al toque
+                </Text>
+
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                  <TextInput
+                    value={nuevoChoferNombre}
+                    onChangeText={setNuevoChoferNombre}
+                    placeholder="Nombre (Ej: Primo Juan)"
+                    style={[inputStyle, { flex: 1, marginBottom: 0 }]}
+                  />
+                  <TextInput
+                    value={nuevoChoferTelefono}
+                    onChangeText={setNuevoChoferTelefono}
+                    placeholder="Celular (9XXXXXXXX)"
+                    keyboardType="phone-pad"
+                    style={[inputStyle, { flex: 1, marginBottom: 0 }]}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={agregarChoferAliado}
+                  style={{
+                    backgroundColor: '#059669',
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    alignItems: 'center',
+                    marginBottom: 10,
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                    + Guardar chofer aliado
+                  </Text>
+                </Pressable>
+
+                {choferesAliados.length > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {choferesAliados.map((ch) => {
+                      const sel = ch.id === choferSeleccionadoId;
+                      return (
+                        <View
+                          key={ch.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                            backgroundColor: sel ? '#ecfdf5' : '#f9fafb',
+                            borderWidth: 1,
+                            borderColor: sel ? '#059669' : '#d1d5db',
+                            borderRadius: 12,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            marginRight: 8,
+                          }}
+                        >
+                          <Pressable onPress={() => setChoferSeleccionadoId(ch.id)}>
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: '800',
+                                color: sel ? '#065f46' : '#374151',
+                              }}
+                            >
+                              {sel ? '● ' : ''}
+                              {ch.nombre} ({ch.telefono})
+                            </Text>
+                          </Pressable>
+                          <Pressable onPress={() => quitarChoferAliado(ch.id)}>
+                            <X color="#dc2626" size={14} />
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+              </View>
+
+              <Text style={{ fontSize: 15, fontWeight: '800', color: '#111827', marginBottom: 10 }}>
+                Solicitudes abiertas ({solicitudesAbiertas.length})
+              </Text>
+
+              {solicitudesAbiertas.length === 0 ? (
+                <View
+                  style={{
+                    backgroundColor: '#fff',
+                    borderRadius: 16,
+                    padding: 24,
+                    alignItems: 'center',
+                    borderWidth: 1,
+                    borderColor: '#e5e7eb',
+                  }}
+                >
+                  <Text style={{ color: '#9ca3af', fontSize: 13 }}>
+                    No hay solicitudes abiertas en este momento.
+                  </Text>
+                </View>
+              ) : (
+                solicitudesAbiertas.map((sol) => {
+                  const monto = sol.precio ?? sol.precioOferta ?? 0;
+                  return (
+                    <View
+                      key={sol.id}
+                      style={{
+                        backgroundColor: '#fff',
+                        borderRadius: 16,
+                        padding: 14,
+                        marginBottom: 10,
+                        borderWidth: 1,
+                        borderColor: '#e5e7eb',
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
+                          {sol.caserio || 'CP3'} → {sol.destino}
+                        </Text>
+                        <Text style={{ fontSize: 17, fontWeight: '900', color: '#059669' }}>
+                          S/ {monto}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 12, color: '#4b5563', marginTop: 3 }}>
+                        Cliente: {sol.clienteNombre || 'Pasajero'}
+                        {sol.clienteTelefono ? ` · Cel: ${sol.clienteTelefono}` : ''}
+                      </Text>
+                      {sol.referencia ? (
+                        <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                          Ref: {sol.referencia}
+                        </Text>
+                      ) : null}
+
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                        <Pressable
+                          onPress={() => despacharPorWhatsApp(sol)}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#16a34a',
+                            paddingVertical: 10,
+                            borderRadius: 10,
+                            flexDirection: 'row',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <Send color="#fff" size={15} />
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                            WhatsApp Chofer
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => llamarChoferDespacho(sol)}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#0284c7',
+                            paddingVertical: 10,
+                            borderRadius: 10,
+                            flexDirection: 'row',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <Phone color="#fff" size={15} />
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                            Llamar Chofer
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </>
+          )}
+        </ScrollView>
       ) : tab === 'membresias' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
           <Text style={{ fontSize: 15, fontWeight: '800', color: '#111827', marginBottom: 10 }}>
             Solicitudes de Membresía Pendientes
           </Text>
           {solicitudesMembresia.length === 0 ? (
-            <View style={{ alignItems: 'center', paddingVertical: 28, backgroundColor: '#fff', borderRadius: 16 }}>
+            <View
+              style={{
+                alignItems: 'center',
+                paddingVertical: 28,
+                backgroundColor: '#fff',
+                borderRadius: 16,
+              }}
+            >
               <Crown color="#d1d5db" size={36} />
               <Text style={{ color: '#9ca3af', marginTop: 8, fontSize: 13 }}>
                 No hay pagos de membresía pendientes.
@@ -914,7 +1361,13 @@ export default function AdminDashboardScreen() {
                   borderColor: '#e5e7eb',
                 }}
               >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
                   <Text style={{ fontWeight: '800', color: '#111827', fontSize: 15 }}>
                     {item.nombre} ({item.rol})
                   </Text>
@@ -923,10 +1376,12 @@ export default function AdminDashboardScreen() {
                   </Text>
                 </View>
                 <Text style={{ color: '#4b5563', fontSize: 13, marginTop: 3 }}>
-                  Plan: <Text style={{ fontWeight: '700' }}>{item.planNombre}</Text> (+{item.dias} días)
+                  Plan: <Text style={{ fontWeight: '700' }}>{item.planNombre}</Text> (+{item.dias}{' '}
+                  días)
                 </Text>
                 <Text style={{ color: '#4b5563', fontSize: 13 }}>
-                  Titular Yape: <Text style={{ fontWeight: '800' }}>{item.titularYape}</Text> · Op: #{item.codigoOperacion}
+                  Titular Yape: <Text style={{ fontWeight: '800' }}>{item.titularYape}</Text> · Op: #
+                  {item.codigoOperacion}
                 </Text>
 
                 {item.iaAnalisis && (
@@ -950,13 +1405,24 @@ export default function AdminDashboardScreen() {
                 )}
 
                 {item.voucherUrl && item.voucherUrl.startsWith('http') && (
-                  <Pressable onPress={() => setModalImagen(item.voucherUrl)} style={{ marginVertical: 10 }}>
+                  <Pressable
+                    onPress={() => setModalImagen(item.voucherUrl)}
+                    style={{ marginVertical: 10 }}
+                  >
                     <Image
                       source={{ uri: item.voucherUrl }}
                       style={{ width: '100%', height: 170, borderRadius: 10 }}
                       resizeMode="cover"
                     />
-                    <Text style={{ color: '#059669', fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 4 }}>
+                    <Text
+                      style={{
+                        color: '#059669',
+                        fontSize: 11,
+                        fontWeight: '700',
+                        textAlign: 'center',
+                        marginTop: 4,
+                      }}
+                    >
                       Toca para ampliar voucher
                     </Text>
                   </Pressable>
@@ -991,7 +1457,9 @@ export default function AdminDashboardScreen() {
                       alignItems: 'center',
                     }}
                   >
-                    <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>Rechazar</Text>
+                    <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>
+                      Rechazar
+                    </Text>
                   </Pressable>
                 </View>
               </View>
@@ -1034,7 +1502,8 @@ export default function AdminDashboardScreen() {
                       {pago.nombre} · Yape: {pago.titularYape}
                     </Text>
                     <Text style={{ fontSize: 12, color: '#4b5563' }}>
-                      Op #{pago.codigoOperacion} · S/ {pago.monto}.00 · Aprobado por: {pago.revisadoPor || 'Admin'}
+                      Op #{pago.codigoOperacion} · S/ {pago.monto}.00 · Aprobado por:{' '}
+                      {pago.revisadoPor || 'Admin'}
                     </Text>
                     <Text style={{ fontSize: 12, color: '#059669', fontWeight: '700', marginTop: 2 }}>
                       Le quedan {diasQuedan} días · Voucher eliminado ✓
@@ -1051,7 +1520,14 @@ export default function AdminDashboardScreen() {
             Validación Modo Flash en Tienda (S/ 3 · 24h)
           </Text>
           {solicitudesFlash.length === 0 ? (
-            <View style={{ alignItems: 'center', paddingVertical: 30, backgroundColor: '#fff', borderRadius: 16 }}>
+            <View
+              style={{
+                alignItems: 'center',
+                paddingVertical: 30,
+                backgroundColor: '#fff',
+                borderRadius: 16,
+              }}
+            >
               <Zap color="#d1d5db" size={36} />
               <Text style={{ color: '#9ca3af', marginTop: 8, fontSize: 13 }}>
                 No hay promociones Flash pendientes de aprobación.
@@ -1070,7 +1546,13 @@ export default function AdminDashboardScreen() {
                   borderColor: '#fde68a',
                 }}
               >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
                   <Text style={{ fontWeight: '800', color: '#111827', fontSize: 15 }}>
                     {item.autorNombre || item.tiendaNombre || 'Tienda'}
                   </Text>
@@ -1086,7 +1568,10 @@ export default function AdminDashboardScreen() {
                 </Text>
 
                 {item.voucherUrl && item.voucherUrl.startsWith('http') && (
-                  <Pressable onPress={() => setModalImagen(item.voucherUrl)} style={{ marginVertical: 10 }}>
+                  <Pressable
+                    onPress={() => setModalImagen(item.voucherUrl)}
+                    style={{ marginVertical: 10 }}
+                  >
                     <Image
                       source={{ uri: item.voucherUrl }}
                       style={{ width: '100%', height: 170, borderRadius: 10 }}
@@ -1120,7 +1605,9 @@ export default function AdminDashboardScreen() {
                       alignItems: 'center',
                     }}
                   >
-                    <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>Rechazar</Text>
+                    <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>
+                      Rechazar
+                    </Text>
                   </Pressable>
                 </View>
               </View>
@@ -1136,11 +1623,19 @@ export default function AdminDashboardScreen() {
             </Text>
           </View>
           <Text style={{ color: '#6b7280', fontSize: 12, marginBottom: 12 }}>
-            Aquí llegan automáticamente las alertas cuando un usuario supera 3 cancelaciones o envía un reporte.
+            Aquí llegan automáticamente las alertas cuando un usuario supera 3 cancelaciones o envía
+            un reporte.
           </Text>
 
           {alertasReportes.length === 0 ? (
-            <View style={{ alignItems: 'center', paddingVertical: 30, backgroundColor: '#fff', borderRadius: 16 }}>
+            <View
+              style={{
+                alignItems: 'center',
+                paddingVertical: 30,
+                backgroundColor: '#fff',
+                borderRadius: 16,
+              }}
+            >
               <ShieldCheck color="#059669" size={36} />
               <Text style={{ color: '#9ca3af', marginTop: 8, fontSize: 13 }}>
                 No hay alertas ni reportes registrados.
@@ -1159,11 +1654,22 @@ export default function AdminDashboardScreen() {
                     padding: 14,
                     marginBottom: 12,
                     borderWidth: 1.5,
-                    borderColor: estaResuelto ? '#e5e7eb' : esReincidencia ? '#dc2626' : '#f59e0b',
+                    borderColor: estaResuelto
+                      ? '#e5e7eb'
+                      : esReincidencia
+                        ? '#dc2626'
+                        : '#f59e0b',
                     opacity: estaResuelto ? 0.72 : 1,
                   }}
                 >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 4,
+                    }}
+                  >
                     <Text
                       style={{
                         fontSize: 11,
@@ -1258,7 +1764,9 @@ export default function AdminDashboardScreen() {
                     borderColor: '#f59e0b',
                   }}
                 >
-                  <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>{ch.nombre}</Text>
+                  <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
+                    {ch.nombre}
+                  </Text>
                   <Text style={{ fontSize: 12, color: '#4b5563', marginTop: 2 }}>
                     DNI: {ch.dniNumero} · Placa: {ch.placa} ({ch.vehiculoModelo})
                   </Text>
@@ -1350,7 +1858,13 @@ export default function AdminDashboardScreen() {
                   borderColor: esMod ? '#059669' : '#e5e7eb',
                 }}
               >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
                       {u.nombreTienda || u.nombre || 'Usuario'}
@@ -1384,25 +1898,51 @@ export default function AdminDashboardScreen() {
                 </View>
 
                 {esMod && esSuperAdmin && (
-                  <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: '#f3f4f6', gap: 8 }}>
+                  <View
+                    style={{
+                      marginTop: 12,
+                      paddingTop: 10,
+                      borderTopWidth: 1,
+                      borderColor: '#f3f4f6',
+                      gap: 8,
+                    }}
+                  >
                     <Text style={{ fontSize: 12, fontWeight: '800', color: '#065f46' }}>
                       Tareas habilitadas para este ayudante:
                     </Text>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
                       <Text style={{ fontSize: 13, color: '#374151' }}>Aprobar Membresías</Text>
                       <Switch
                         value={Boolean(perms.aprobarMembresias)}
                         onValueChange={() => togglePermisoAyudante(u, 'aprobarMembresias')}
                       />
                     </View>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
                       <Text style={{ fontSize: 13, color: '#374151' }}>Aprobar Flash 24h (S/ 3)</Text>
                       <Switch
                         value={Boolean(perms.aprobarFlash)}
                         onValueChange={() => togglePermisoAyudante(u, 'aprobarFlash')}
                       />
                     </View>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
                       <Text style={{ fontSize: 13, color: '#374151' }}>Limpiar avisos del Mural</Text>
                       <Switch
                         value={Boolean(perms.moderarMural)}
@@ -1428,48 +1968,96 @@ export default function AdminDashboardScreen() {
           </Text>
 
           {mensajesSoporte.filter((m) => !m.eliminado).length === 0 ? (
-            <View style={{ alignItems: 'center', paddingVertical: 30, backgroundColor: '#fff', borderRadius: 16 }}>
+            <View
+              style={{
+                alignItems: 'center',
+                paddingVertical: 30,
+                backgroundColor: '#fff',
+                borderRadius: 16,
+              }}
+            >
               <MessageSquare color="#d1d5db" size={36} />
               <Text style={{ color: '#9ca3af', marginTop: 8, fontSize: 13 }}>
                 No hay consultas pendientes.
               </Text>
             </View>
           ) : (
-            mensajesSoporte.filter((m) => !m.eliminado).map((msg) => {
-              const fecha = msg.fecha?.seconds
-                ? new Date(msg.fecha.seconds * 1000).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
-                : 'Reciente';
-              return (
-                <View
-                  key={msg.id}
-                  style={{
-                    backgroundColor: '#fff',
-                    borderRadius: 14,
-                    padding: 14,
-                    marginBottom: 10,
-                    borderWidth: 1,
-                    borderColor: msg.atendido ? '#d1fae5' : '#e5e7eb',
-                  }}
-                >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <Text style={{ fontWeight: '800', fontSize: 14, color: '#111827' }}>
-                      {msg.nombre || 'Usuario'}
+            mensajesSoporte
+              .filter((m) => !m.eliminado)
+              .map((msg) => {
+                const fecha = msg.fecha?.seconds
+                  ? new Date(msg.fecha.seconds * 1000).toLocaleString('es-PE', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : 'Reciente';
+                return (
+                  <View
+                    key={msg.id}
+                    style={{
+                      backgroundColor: '#fff',
+                      borderRadius: 14,
+                      padding: 14,
+                      marginBottom: 10,
+                      borderWidth: 1,
+                      borderColor: msg.atendido ? '#d1fae5' : '#e5e7eb',
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 4,
+                      }}
+                    >
+                      <Text style={{ fontWeight: '800', fontSize: 14, color: '#111827' }}>
+                        {msg.nombre || 'Usuario'}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: msg.atendido ? '#059669' : '#d97706',
+                        }}
+                      >
+                        {msg.atendido ? 'RESUELTO' : 'PENDIENTE'}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 11, color: '#9ca3af', marginBottom: 6 }}>{fecha}</Text>
+                    <Text
+                      style={{ fontSize: 14, color: '#374151', lineHeight: 20, marginBottom: 10 }}
+                    >
+                      {msg.mensaje}
                     </Text>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: msg.atendido ? '#059669' : '#d97706' }}>
-                      {msg.atendido ? 'RESUELTO' : 'PENDIENTE'}
-                    </Text>
-                  </View>
-                  <Text style={{ fontSize: 11, color: '#9ca3af', marginBottom: 6 }}>{fecha}</Text>
-                  <Text style={{ fontSize: 14, color: '#374151', lineHeight: 20, marginBottom: 10 }}>
-                    {msg.mensaje}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    {!msg.atendido && (
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {!msg.atendido && (
+                        <Pressable
+                          onPress={() => marcarSoporteResuelto(msg.id)}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#059669',
+                            paddingVertical: 10,
+                            borderRadius: 10,
+                            alignItems: 'center',
+                            flexDirection: 'row',
+                            justifyContent: 'center',
+                            gap: 5,
+                          }}
+                        >
+                          <CheckCheck color="#fff" size={15} />
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                            Marcar resuelto
+                          </Text>
+                        </Pressable>
+                      )}
                       <Pressable
-                        onPress={() => marcarSoporteResuelto(msg.id)}
+                        onPress={() => eliminarMensajeSoporte(msg.id)}
                         style={{
                           flex: 1,
-                          backgroundColor: '#059669',
+                          backgroundColor: '#fee2e2',
                           paddingVertical: 10,
                           borderRadius: 10,
                           alignItems: 'center',
@@ -1478,44 +2066,69 @@ export default function AdminDashboardScreen() {
                           gap: 5,
                         }}
                       >
-                        <CheckCheck color="#fff" size={15} />
-                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Marcar resuelto</Text>
+                        <Trash2 color="#dc2626" size={15} />
+                        <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>
+                          Eliminar
+                        </Text>
                       </Pressable>
-                    )}
-                    <Pressable
-                      onPress={() => eliminarMensajeSoporte(msg.id)}
-                      style={{
-                        flex: 1,
-                        backgroundColor: '#fee2e2',
-                        paddingVertical: 10,
-                        borderRadius: 10,
-                        alignItems: 'center',
-                        flexDirection: 'row',
-                        justifyContent: 'center',
-                        gap: 5,
-                      }}
-                    >
-                      <Trash2 color="#dc2626" size={15} />
-                      <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 12 }}>Eliminar</Text>
-                    </Pressable>
+                    </View>
                   </View>
-                </View>
-              );
-            })
+                );
+              })
           )}
         </ScrollView>
       ) : tab === 'metricas' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
-          <Text style={{ fontSize: 16, fontWeight: '900', color: '#111827', marginBottom: 4 }}>
-            Visitas y Acciones de Hoy ({new Date().toISOString().slice(0, 10)})
-          </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 4,
+            }}
+          >
+            <Text style={{ fontSize: 16, fontWeight: '900', color: '#111827' }}>
+              Tráfico Real de Hoy ({getFechaPeruHoy()})
+            </Text>
+            <Pressable
+              onPress={actualizarMetricaHoyManual}
+              disabled={cargandoMetricaManual}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: '#0d9488',
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+              }}
+            >
+              <RefreshCw color="#fff" size={13} />
+              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>
+                {cargandoMetricaManual ? 'Leyendo...' : 'Actualizar (1 lect.)'}
+              </Text>
+            </Pressable>
+          </View>
           <Text style={{ color: '#6b7280', fontSize: 12, marginBottom: 14 }}>
-            Compara cuánto entran como invitado sin cuenta frente a usuarios registrados.
+            Lectura bajo demanda de 1 documento diario para ahorrar Firebase.
           </Text>
 
-          <View style={{ backgroundColor: '#fff', borderRadius: 16, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#e5e7eb' }}>
-            <Text style={{ fontSize: 12, fontWeight: '800', color: '#059669' }}>👀 VISITAS POR SESIÓN HOY</Text>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}>
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 12,
+              borderWidth: 1,
+              borderColor: '#e5e7eb',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#059669' }}>
+              👀 VISITAS POR SESIÓN HOY
+            </Text>
+            <View
+              style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}
+            >
               <View>
                 <Text style={{ fontSize: 22, fontWeight: '900', color: '#111827' }}>
                   {Number(metricasHoy.visita_sesion_invitado || 0)}
@@ -1530,23 +2143,102 @@ export default function AdminDashboardScreen() {
               </View>
               <View>
                 <Text style={{ fontSize: 22, fontWeight: '900', color: '#0284c7' }}>
-                  {todosUsuarios.length}
+                  {choferesEnLineaReales.length}
                 </Text>
-                <Text style={{ fontSize: 12, color: '#6b7280' }}>Total cuentas</Text>
+                <Text style={{ fontSize: 12, color: '#6b7280' }}>Choferes en línea</Text>
               </View>
             </View>
           </View>
 
-          <View style={{ backgroundColor: '#fff', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#e5e7eb', gap: 10 }}>
-            <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827' }}>⚡ INTENCIÓN DE USO HOY</Text>
-            <Text style={{ fontSize: 13, color: '#374151' }}>
-              🛵 Clic &quot;Nueva solicitud de ruta&quot;: <Text style={{ fontWeight: '800' }}>{Number(metricasHoy.clic_pedir_moto_invitado || 0)} invitados</Text> · <Text style={{ fontWeight: '800', color: '#059669' }}>{Number(metricasHoy.clic_pedir_moto_registrado || 0)} registrados</Text>
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 12,
+              borderWidth: 1,
+              borderColor: '#e5e7eb',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0284c7', marginBottom: 8 }}>
+              🧩 INGRESOS REALES POR ROL HOY
             </Text>
             <Text style={{ fontSize: 13, color: '#374151' }}>
-              🏪 Clic &quot;Pedir / Reservar&quot; en Tienda: <Text style={{ fontWeight: '800' }}>{Number(metricasHoy.clic_reservar_tienda_invitado || 0)} invitados</Text> · <Text style={{ fontWeight: '800', color: '#059669' }}>{Number(metricasHoy.clic_reservar_tienda_registrado || 0)} registrados</Text>
+              • Invitados: <Text style={{ fontWeight: '800' }}>{rolesContados.invitado}</Text> ·
+              Clientes: <Text style={{ fontWeight: '800' }}>{rolesContados.cliente}</Text>
+            </Text>
+            <Text style={{ fontSize: 13, color: '#374151', marginTop: 4 }}>
+              • Choferes: <Text style={{ fontWeight: '800' }}>{rolesContados.chofer}</Text> ·
+              Tiendas/Vendedores:{' '}
+              <Text style={{ fontWeight: '800' }}>{rolesContados.vendedor}</Text>
+            </Text>
+          </View>
+
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 12,
+              borderWidth: 1,
+              borderColor: '#e5e7eb',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0d9488', marginBottom: 8 }}>
+              🕒 CRONOGRAMA POR HORAS HOY
+            </Text>
+            {horasActivas.length === 0 ? (
+              <Text style={{ fontSize: 12, color: '#6b7280' }}>
+                Sin visitas registradas por hora aún hoy.
+              </Text>
+            ) : (
+              horasActivas.map((h) => (
+                <Text key={h.hora} style={{ fontSize: 13, color: '#374151', marginBottom: 3 }}>
+                  • {h.hora}: <Text style={{ fontWeight: '800' }}>{h.cant}</Text>{' '}
+                  {h.cant === 1 ? 'ingreso' : 'ingresos'}
+                </Text>
+              ))
+            )}
+          </View>
+
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: 16,
+              padding: 14,
+              borderWidth: 1,
+              borderColor: '#e5e7eb',
+              gap: 10,
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827' }}>
+              ⚡ INTENCIÓN DE USO HOY
             </Text>
             <Text style={{ fontSize: 13, color: '#374151' }}>
-              🔐 Clic &quot;Continuar con Google&quot;: <Text style={{ fontWeight: '800', color: '#0284c7' }}>{Number(metricasHoy.clic_login_google_invitado || 0)}</Text>
+              🛵 Clic &quot;Nueva solicitud de ruta&quot;:{' '}
+              <Text style={{ fontWeight: '800' }}>
+                {Number(metricasHoy.clic_pedir_moto_invitado || 0)} invitados
+              </Text>{' '}
+              ·{' '}
+              <Text style={{ fontWeight: '800', color: '#059669' }}>
+                {Number(metricasHoy.clic_pedir_moto_registrado || 0)} registrados
+              </Text>
+            </Text>
+            <Text style={{ fontSize: 13, color: '#374151' }}>
+              🏪 Clic &quot;Pedir / Reservar&quot; en Tienda:{' '}
+              <Text style={{ fontWeight: '800' }}>
+                {Number(metricasHoy.clic_reservar_tienda_invitado || 0)} invitados
+              </Text>{' '}
+              ·{' '}
+              <Text style={{ fontWeight: '800', color: '#059669' }}>
+                {Number(metricasHoy.clic_reservar_tienda_registrado || 0)} registrados
+              </Text>
+            </Text>
+            <Text style={{ fontSize: 13, color: '#374151' }}>
+              🔐 Clic &quot;Continuar con Google&quot;:{' '}
+              <Text style={{ fontWeight: '800', color: '#0284c7' }}>
+                {Number(metricasHoy.clic_login_google_invitado || 0)}
+              </Text>
             </Text>
           </View>
         </ScrollView>
@@ -1563,7 +2255,9 @@ export default function AdminDashboardScreen() {
               borderColor: '#059669',
             }}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+            <View
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}
+            >
               <QrCode color="#059669" size={20} />
               <Text style={{ fontSize: 16, fontWeight: '800', color: '#111827' }}>
                 Mi QR de Yape / Plin y Guía de Pago
@@ -1594,7 +2288,9 @@ export default function AdminDashboardScreen() {
               ) : (
                 <View style={{ alignItems: 'center' }}>
                   <Upload color="#059669" size={22} />
-                  <Text style={{ color: '#059669', fontWeight: '700', fontSize: 12, marginTop: 4 }}>
+                  <Text
+                    style={{ color: '#059669', fontWeight: '700', fontSize: 12, marginTop: 4 }}
+                  >
                     Subir imagen de tu QR Yape / Plin
                   </Text>
                 </View>
@@ -1650,7 +2346,14 @@ export default function AdminDashboardScreen() {
               borderColor: '#c4b5fd',
             }}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 6,
+              }}
+            >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <VideoIcon color="#7c3aed" size={20} />
                 <Text style={{ fontSize: 16, fontWeight: '800', color: '#111827' }}>
@@ -1716,14 +2419,18 @@ export default function AdminDashboardScreen() {
               borderColor: '#e5e7eb',
             }}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+            <View
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}
+            >
               <BarChart3 color="#0284c7" size={20} />
               <Text style={{ fontSize: 16, fontWeight: '800', color: '#111827' }}>
                 Encuesta Semanal ({obtenerSemanaActual()})
               </Text>
             </View>
 
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#374151', marginBottom: 6 }}>Tipo de encuesta:</Text>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#374151', marginBottom: 6 }}>
+              Tipo de encuesta:
+            </Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
               <Pressable
                 onPress={() => setTipoEncuesta('cerrada')}
@@ -1735,7 +2442,13 @@ export default function AdminDashboardScreen() {
                   backgroundColor: tipoEncuesta === 'cerrada' ? '#0284c7' : '#f3f4f6',
                 }}
               >
-                <Text style={{ fontSize: 12, fontWeight: '800', color: tipoEncuesta === 'cerrada' ? '#fff' : '#374151' }}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '800',
+                    color: tipoEncuesta === 'cerrada' ? '#fff' : '#374151',
+                  }}
+                >
                   Cerrada (opciones)
                 </Text>
               </Pressable>
@@ -1749,7 +2462,13 @@ export default function AdminDashboardScreen() {
                   backgroundColor: tipoEncuesta === 'abierta' ? '#0284c7' : '#f3f4f6',
                 }}
               >
-                <Text style={{ fontSize: 12, fontWeight: '800', color: tipoEncuesta === 'abierta' ? '#fff' : '#374151' }}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '800',
+                    color: tipoEncuesta === 'abierta' ? '#fff' : '#374151',
+                  }}
+                >
                   Abierta (texto libre)
                 </Text>
               </Pressable>
@@ -1786,7 +2505,16 @@ export default function AdminDashboardScreen() {
             )}
 
             {tipoEncuesta === 'abierta' && (
-              <View style={{ backgroundColor: '#f0f9ff', borderRadius: 10, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: '#bae6fd' }}>
+              <View
+                style={{
+                  backgroundColor: '#f0f9ff',
+                  borderRadius: 10,
+                  padding: 10,
+                  marginBottom: 8,
+                  borderWidth: 1,
+                  borderColor: '#bae6fd',
+                }}
+              >
                 <Text style={{ fontSize: 12, color: '#0369a1', fontWeight: '600' }}>
                   El usuario responderá escribiendo libremente su opinión en un campo de texto.
                 </Text>
@@ -1810,9 +2538,10 @@ export default function AdminDashboardScreen() {
             </Pressable>
 
             {encuestasLista.map((enc) => {
-              const totalParticipaciones = enc.tipo === 'abierta'
-                ? Object.keys(enc.respuestas || {}).length
-                : Object.keys(enc.votos || {}).length;
+              const totalParticipaciones =
+                enc.tipo === 'abierta'
+                  ? Object.keys(enc.respuestas || {}).length
+                  : Object.keys(enc.votos || {}).length;
               return (
                 <View
                   key={enc.id}
@@ -1840,21 +2569,33 @@ export default function AdminDashboardScreen() {
                   <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
                     Semana: {enc.semana || '-'} · Participaciones: {totalParticipaciones}
                   </Text>
-                  {enc.tipo === 'abierta' && enc.respuestas && Object.keys(enc.respuestas).length > 0 && (
-                    <View style={{ marginTop: 6, gap: 4 }}>
-                      {Object.entries(enc.respuestas).map(([uidResp, texto]) => (
-                        <View key={uidResp} style={{ backgroundColor: '#f9fafb', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#e5e7eb' }}>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#6b7280' }}>{uidResp.slice(0, 6)}</Text>
-                          <Text style={{ fontSize: 13, color: '#111827', marginTop: 2 }}>{texto as string}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  )}
+                  {enc.tipo === 'abierta' &&
+                    enc.respuestas &&
+                    Object.keys(enc.respuestas).length > 0 && (
+                      <View style={{ marginTop: 6, gap: 4 }}>
+                        {Object.entries(enc.respuestas).map(([uidResp, texto]) => (
+                          <View
+                            key={uidResp}
+                            style={{
+                              backgroundColor: '#f9fafb',
+                              borderRadius: 8,
+                              padding: 8,
+                              borderWidth: 1,
+                              borderColor: '#e5e7eb',
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#6b7280' }}>
+                              {uidResp.slice(0, 6)}
+                            </Text>
+                            <Text style={{ fontSize: 13, color: '#111827', marginTop: 2 }}>
+                              {texto as string}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
                   {enc.activa && (
-                    <Pressable
-                      onPress={() => cerrarEncuesta(enc.id)}
-                      style={{ marginTop: 6 }}
-                    >
+                    <Pressable onPress={() => cerrarEncuesta(enc.id)} style={{ marginTop: 6 }}>
                       <Text style={{ color: '#dc2626', fontSize: 12, fontWeight: '700' }}>
                         Cerrar esta encuesta
                       </Text>

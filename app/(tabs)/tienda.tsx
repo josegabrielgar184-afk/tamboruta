@@ -46,6 +46,7 @@ import {
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { db, auth } from '@/lib/firebase';
+import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import type { CategoriaTienda, Usuario } from '@/types';
@@ -202,7 +203,17 @@ export default function TiendaScreen() {
     return () => unsub();
   }, []);
 
-  const esTienda = (perfil?.rol || user?.rol) === 'tienda';
+  const rolActual = (perfil?.rol || user?.rol) as string | undefined;
+  const esTienda = rolActual === 'tienda';
+  const esInvitado = !uid;
+  const rolMetrica: RolMetrica = esInvitado
+    ? 'invitado'
+    : esTienda
+      ? 'vendedor'
+      : rolActual === 'chofer'
+        ? 'chofer'
+        : 'cliente';
+
   const planActual = (perfil?.plan || 'plata') as string;
   const limiteProductos = Number(perfil?.limiteProductos || getLimitePorPlan(planActual));
   const membresiaVencida =
@@ -677,6 +688,22 @@ export default function TiendaScreen() {
     await contactarVendedorPorIds(prod.tiendaUid, prod.id, prod.nombre);
   };
 
+  const manejarClicPedirProducto = (prod: Producto, localAbierto: boolean) => {
+    registrarMetrica('clic_reservar_tienda', esInvitado, false, rolMetrica);
+    if (!uid) {
+      router.push('/(auth)/login' as any);
+      return;
+    }
+    if (!localAbierto) {
+      mostrarAlerta(
+        'Local Cerrado',
+        'Esta tienda está cerrada en este momento. Puedes dejarles un mensaje en el chat.'
+      );
+      return;
+    }
+    setModalReserva(prod);
+  };
+
   const renderPrecio = (p: Producto) => {
     if (tienePrecio(p)) {
       return <Text style={styles.cardPrecio}>S/ {p.precio}</Text>;
@@ -698,7 +725,12 @@ export default function TiendaScreen() {
     const referenciaLocal = infoLocal?.referenciaTienda;
 
     return (
-      <View style={[styles.gridCard, !localAbierto && { opacity: 0.72, backgroundColor: '#f3f4f6' }]}>
+      <View
+        style={[
+          styles.gridCard,
+          !localAbierto && { opacity: 0.72, backgroundColor: '#f3f4f6' },
+        ]}
+      >
         {item.imagenUrl ? (
           <Image source={{ uri: item.imagenUrl }} style={styles.cardImg} resizeMode="cover" />
         ) : (
@@ -763,20 +795,7 @@ export default function TiendaScreen() {
         ) : (
           <View style={styles.cardActions}>
             <Pressable
-              onPress={() => {
-                if (!uid) {
-                  router.push('/(auth)/login' as any);
-                  return;
-                }
-                if (!localAbierto) {
-                  mostrarAlerta(
-                    'Local Cerrado',
-                    'Esta tienda está cerrada en este momento. Puedes dejarles un mensaje en el chat.'
-                  );
-                  return;
-                }
-                setModalReserva(item);
-              }}
+              onPress={() => manejarClicPedirProducto(item, localAbierto)}
               style={[styles.btnReservar, !localAbierto && { backgroundColor: '#9ca3af' }]}
             >
               <Text style={styles.btnReservarTxt}>
@@ -903,8 +922,7 @@ export default function TiendaScreen() {
                   </Text>
                 </View>
                 <Text style={{ fontSize: 11, color: '#059669', fontWeight: '700', marginTop: 2 }}>
-                  Catálogo: {misProductosCount}/
-                  {limiteProductos >= 999 ? '∞' : limiteProductos}
+                  Catálogo: {misProductosCount}/{limiteProductos >= 999 ? '∞' : limiteProductos}
                 </Text>
               </View>
 
@@ -1132,17 +1150,7 @@ export default function TiendaScreen() {
                         ) : (
                           <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
                             <Pressable
-                              onPress={() => {
-                                if (!uid) {
-                                  router.push('/(auth)/login' as any);
-                                  return;
-                                }
-                                if (!localAbierto) {
-                                  mostrarAlerta('Local Cerrado', 'Esta tienda está cerrada ahora.');
-                                  return;
-                                }
-                                setModalReserva(p);
-                              }}
+                              onPress={() => manejarClicPedirProducto(p, localAbierto)}
                               style={{
                                 flex: 1,
                                 backgroundColor: localAbierto ? '#fbbf24' : '#9ca3af',
@@ -1259,8 +1267,7 @@ export default function TiendaScreen() {
               }
               renderItem={({ item }) => {
                 const infoLocal = tiendasInfo[item.tiendaUid];
-                const nombreLocal =
-                  infoLocal?.nombreTienda || infoLocal?.nombre || 'Tienda Local';
+                const nombreLocal = infoLocal?.nombreTienda || infoLocal?.nombre || 'Tienda Local';
                 const total =
                   item.precioUnitario && item.precioUnitario > 0
                     ? `S/ ${(item.precioUnitario * Number(item.cantidad || 1)).toFixed(2)}`

@@ -6,6 +6,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { useAuthStore, APP_VERSION } from '@/store/useAuthStore';
 import { db } from '@/lib/firebase';
+import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 import { ModalVersion, OfflineBanner, useConnectividad } from '@/components/Modales';
 import '../global.css';
 
@@ -19,6 +20,13 @@ function compararVersiones(a: string, b: string): number {
     if (da < dbb) return -1;
   }
   return 0;
+}
+
+function mapearRolMetrica(rol?: string): RolMetrica {
+  if (rol === 'chofer') return 'chofer';
+  if (rol === 'tienda' || rol === 'vendedor') return 'vendedor';
+  if (rol === 'admin' || rol === 'super_admin' || rol === 'superadmin') return 'admin';
+  return 'cliente';
 }
 
 export default function RootLayout() {
@@ -63,6 +71,14 @@ export default function RootLayout() {
   }, []);
 
   const listoParaEntrar = inicializado || forzarEntrada;
+
+  // Registrar visita por sesión una sola vez cuando ya cargó el estado de sesión
+  useEffect(() => {
+    if (!listoParaEntrar) return;
+    const esInvitado = !user;
+    const rol: RolMetrica = esInvitado ? 'invitado' : mapearRolMetrica((user as any)?.rol);
+    registrarMetrica('visita_sesion', esInvitado, true, rol);
+  }, [listoParaEntrar, user]);
 
   // Guardia automático de sesión: permite modo invitado en Rutas y Tienda
   useEffect(() => {
