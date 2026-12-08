@@ -438,11 +438,13 @@ export function MapaZona({
   longitude,
   label,
   motos = [],
+  motosVisibles,
 }: {
   latitude: number;
   longitude: number;
   label: string;
   motos?: MotoCercana[];
+  motosVisibles?: number;
 }) {
   const bridgeRef = useRef<{ runScript: (fnName: string, arg?: any) => void } | null>(null);
   const [capa, setCapa] = useState<'satelite' | 'calles'>('satelite');
@@ -475,6 +477,8 @@ export function MapaZona({
     bridgeRef.current?.runScript('cambiarCapa', siguiente);
   };
 
+  const cantidadMostrar = typeof motosVisibles === 'number' ? motosVisibles : motos.length;
+
   return (
     <View style={styles.wrapper}>
       <MapaWebBridge html={html} onLoadEnd={sincronizar} bridgeRef={bridgeRef} />
@@ -482,7 +486,7 @@ export function MapaZona({
       <View style={styles.radarPill}>
         <View style={styles.greenDot} />
         <Text style={styles.radarText}>
-          {label} • {motos.length} motos activas
+          {label} • {cantidadMostrar} {cantidadMostrar === 1 ? 'moto activa' : 'motos activas'}
         </Text>
       </View>
     </View>

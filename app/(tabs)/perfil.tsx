@@ -11,11 +11,14 @@ import {
   Image,
   Switch,
   Platform,
+  Linking,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   addDoc,
   collection,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -45,6 +48,11 @@ import {
   Ban,
   CheckCheck,
   Trash2,
+  Phone,
+  Send,
+  RefreshCw,
+  X,
+  BarChart3,
 } from "lucide-react-native";
 import { useRouter } from "expo-router";
 import { auth, db } from "@/lib/firebase";
@@ -53,6 +61,12 @@ import { useAuthStore } from "@/store/useAuthStore";
 import { scheduleNotification } from "@/lib/notificaciones";
 
 const SUPERADMIN_EMAILS = ["garricraft@gmail.com", "josegabriel@gmail.com"];
+
+interface ChoferAliadoPerfil {
+  id: string;
+  nombre: string;
+  telefono: string;
+}
 
 const PLANES_MEMBRESIA = [
   {
@@ -101,6 +115,24 @@ const PLANES_MEMBRESIA = [
     beneficioTienda: "Productos ilimitados + Top 3 fijo arriba + 2 Flash 24h gratis al mes.",
   },
 ];
+
+function getFechaPeruHoy(): string {
+  const ahora = new Date();
+  const utcMs = ahora.getTime() + ahora.getTimezoneOffset() * 60000;
+  const peru = new Date(utcMs - 5 * 3600000);
+  const yyyy = peru.getFullYear();
+  const mm = String(peru.getMonth() + 1).padStart(2, "0");
+  const dd = String(peru.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function normalizarTelefonoPe(tel: string): string {
+  const soloDigitos = (tel || "").replace(/\D/g, "");
+  if (!soloDigitos) return "";
+  if (soloDigitos.startsWith("51") && soloDigitos.length >= 11) return soloDigitos;
+  if (soloDigitos.length === 9) return `51${soloDigitos}`;
+  return soloDigitos;
+}
 
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === "web") {
@@ -210,9 +242,21 @@ export default function PerfilScreen() {
   const [perfil, setPerfil] = useState<any>(null);
   const [adminVisible, setAdminVisible] = useState(false);
   const [tabAdmin, setTabAdmin] = useState<
-    "membresias" | "flash" | "alertas" | "usuarios" | "soporte" | "qr"
-  >("membresias");
+    "despacho" | "membresias" | "flash" | "alertas" | "usuarios" | "soporte" | "metricas" | "qr"
+  >("despacho");
   const [configPagos, setConfigPagos] = useState<any>(null);
+
+  // Despacho puente temporal
+  const [despachoHabilitado, setDespachoHabilitado] = useState(true);
+  const [solicitudesAbiertas, setSolicitudesAbiertas] = useState<any[]>([]);
+  const [choferesAliados, setChoferesAliados] = useState<ChoferAliadoPerfil[]>([]);
+  const [choferSelId, setChoferSelId] = useState("");
+  const [nuevoChoferNombre, setNuevoChoferNombre] = useState("");
+  const [nuevoChoferTel, setNuevoChoferTel] = useState("");
+
+  // Métricas reales diarias
+  const [metricasHoy, setMetricasHoy] = useState<any>({});
+  const [cargandoMetrica, setCargandoMetrica] = useState(false);
 
   const [adminNumeroYape, setAdminNumeroYape] = useState("");
   const [adminTitularYape, setAdminTitularYape] = useState("");
@@ -268,6 +312,109 @@ export default function PerfilScreen() {
     : 0;
 
   useEffect(() => {
+    AsyncStorage.getItem("tamboruta_despacho_temporal_activo").then((val) => {
+      if (val === "false") setDespachoHabilitado(false);
+    });
+    AsyncStorage.getItem("tamboruta_choferes_aliados").then((raw) => {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setChoferesAliados(parsed);
+          if (parsed[0]?.id) setChoferSelId(parsed[0].id);
+        }
+      } catch {}
+    });
+  }, []);
+
+  const toggleDespachoTemporal = async (val: boolean) => {
+    setDespachoHabilitado(val);
+    await AsyncStorage.setItem("tamboruta_despacho_temporal_activo", String(val)).catch(() => {});
+  };
+
+  const agregarChoferAliado = async () => {
+    const nombreLimpio = nuevoChoferNombre.trim();
+    const telLimpio = normalizarTelefonoPe(nuevoChoferTel);
+    if (!nombreLimpio || telLimpio.length < 9) {
+      mostrarAlerta("Datos incompletos", "Ingresa nombre y celular del chofer aliado.");
+      return;
+    }
+    const lista = [
+      ...choferesAliados,
+      { id: String(Date.now()), nombre: nombreLimpio, telefono: telLimpio },
+    ];
+    setChoferesAliados(lista);
+    setChoferSelId(lista[lista.length - 1].id);
+    setNuevoChoferNombre("");
+    setNuevoChoferTel("");
+    await AsyncStorage.setItem("tamboruta_choferes_aliados", JSON.stringify(lista)).catch(() => {});
+  };
+
+  const quitarChoferAliado = async (id: string) => {
+    const lista = choferesAliados.filter((c) => c.id !== id);
+    setChoferesAliados(lista);
+    if (choferSelId === id) setChoferSelId(lista[0]?.id || "");
+    await AsyncStorage.setItem("tamboruta_choferes_aliados", JSON.stringify(lista)).catch(() => {});
+  };
+
+  const getChoferDespacho = (sol: any): ChoferAliadoPerfil | null => {
+    if (choferSelId) {
+      const f = choferesAliados.find((c) => c.id === choferSelId);
+      if (f) return f;
+    }
+    if (choferesAliados.length > 0) return choferesAliados[0];
+    if (sol?.choferTelefono) {
+      return {
+        id: "sol",
+        nombre: sol.choferNombre || "Chofer",
+        telefono: normalizarTelefonoPe(sol.choferTelefono),
+      };
+    }
+    return null;
+  };
+
+  const despacharWhatsApp = (sol: any) => {
+    const ch = getChoferDespacho(sol);
+    if (!ch?.telefono) {
+      mostrarAlerta("Sin chofer aliado", "Agrega primero el nombre y celular de un chofer aliado.");
+      return;
+    }
+    const monto = sol.precio ?? sol.precioOferta ?? 0;
+    const msg = `Hola ${ch.nombre}, carrera Tamboruta: recoger en ${sol.caserio || "CP3"} (${
+      sol.referencia || "sin referencia"
+    }) hacia ${sol.destino}. Pasajero: ${sol.clienteNombre || "Cliente"}${
+      sol.clienteTelefono ? ` (${sol.clienteTelefono})` : ""
+    } · Tarifa: S/ ${monto}. ¿Vas?`;
+    Linking.openURL(`https://wa.me/${ch.telefono}?text=${encodeURIComponent(msg)}`).catch(() =>
+      mostrarAlerta("Error", "No se pudo abrir WhatsApp.")
+    );
+  };
+
+  const llamarChofer = (sol: any) => {
+    const ch = getChoferDespacho(sol);
+    if (!ch?.telefono) {
+      mostrarAlerta("Sin chofer aliado", "Agrega primero el nombre y celular de un chofer aliado.");
+      return;
+    }
+    Linking.openURL(`tel:+${ch.telefono}`).catch(() =>
+      mostrarAlerta("Error", "No se pudo iniciar la llamada.")
+    );
+  };
+
+  const actualizarMetricaManual = async () => {
+    setCargandoMetrica(true);
+    try {
+      const hoyId = getFechaPeruHoy();
+      const snap = await getDoc(doc(db, "metricas_diarias", hoyId));
+      setMetricasHoy(snap.exists() ? snap.data() : {});
+    } catch {
+      mostrarAlerta("Aviso", "No se pudo actualizar la métrica.");
+    } finally {
+      setCargandoMetrica(false);
+    }
+  };
+
+  useEffect(() => {
     if (!uid) return;
     const unsub = onSnapshot(doc(db, "usuarios", uid), (snap) => {
       const data = snap.data() || null;
@@ -297,6 +444,22 @@ export default function PerfilScreen() {
 
   useEffect(() => {
     if (!tieneAccesoPanel) return;
+    const unsubSol = onSnapshot(
+      query(collection(db, "solicitudes"), where("estado", "==", "abierta")),
+      (snap) => {
+        const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+        lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+        setSolicitudesAbiertas(lista);
+      }
+    );
+    getDoc(doc(db, "metricas_diarias", getFechaPeruHoy()))
+      .then((d) => setMetricasHoy(d.exists() ? d.data() : {}))
+      .catch(() => {});
+    return () => unsubSol();
+  }, [tieneAccesoPanel]);
+
+  useEffect(() => {
+    if (!tieneAccesoPanel) return;
     const unsub = onSnapshot(
       query(collection(db, "solicitudes_membresia"), where("estado", "==", "pendiente")),
       (snap) => {
@@ -313,7 +476,7 @@ export default function PerfilScreen() {
 
   useEffect(() => {
     if (!tieneAccesoPanel) return;
-    const mesActual = new Date().toISOString().slice(0, 7);
+    const mesActual = getFechaPeruHoy().slice(0, 7);
     const unsub = onSnapshot(
       query(collection(db, "solicitudes_membresia"), where("estado", "==", "aprobada")),
       (snap) => {
@@ -377,8 +540,24 @@ export default function PerfilScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u: any) => u.rol === "chofer" && u.estadoVerificacion === "pendiente"
   );
+  const choferesEnLineaReales = todosUsuarios.filter(
+    (u: any) => u.rol === "chofer" && u.enLinea === true
+  );
   const alertasPendientes = alertasReportes.filter((r) => r.estado !== "resuelto");
   const soportePendiente = mensajesSoporte.filter((m) => !m.atendido && !m.eliminado);
+
+  const rolesContados = {
+    invitado: Number(metricasHoy["roles.invitado"] ?? metricasHoy.roles?.invitado ?? 0),
+    cliente: Number(metricasHoy["roles.cliente"] ?? metricasHoy.roles?.cliente ?? 0),
+    chofer: Number(metricasHoy["roles.chofer"] ?? metricasHoy.roles?.chofer ?? 0),
+    vendedor: Number(metricasHoy["roles.vendedor"] ?? metricasHoy.roles?.vendedor ?? 0),
+  };
+
+  const horasActivas = Array.from({ length: 24 }, (_, h) => {
+    const key = String(h).padStart(2, "0");
+    const cant = Number(metricasHoy[`horas.${key}`] ?? metricasHoy.horas?.[key] ?? 0);
+    return { hora: `${key}:00`, cant };
+  }).filter((item) => item.cant > 0);
 
   const resolverReporteAdmin = async (repId: string) => {
     await updateDoc(doc(db, "reportes", repId), {
@@ -657,7 +836,7 @@ export default function PerfilScreen() {
         codigoOperacion: codigoOperacion.trim(),
         voucherUrl,
         iaAnalisis,
-        mesContable: new Date().toISOString().slice(0, 7),
+        mesContable: getFechaPeruHoy().slice(0, 7),
         estado: "pendiente",
         createdAt: serverTimestamp(),
       });
@@ -1355,6 +1534,16 @@ export default function PerfilScreen() {
             contentContainerStyle={{ gap: 6, paddingRight: 16 }}
           >
             <Pressable
+              onPress={() => setTabAdmin("despacho")}
+              style={[styles.adminTab, tabAdmin === "despacho" && { backgroundColor: "#16a34a" }]}
+            >
+              <Phone color={tabAdmin === "despacho" ? "#fff" : "#374151"} size={13} />
+              <Text style={[styles.adminTabText, tabAdmin === "despacho" && styles.adminTabTextActive]}>
+                Despacho ({solicitudesAbiertas.length})
+              </Text>
+            </Pressable>
+
+            <Pressable
               onPress={() => setTabAdmin("membresias")}
               style={[styles.adminTab, tabAdmin === "membresias" && styles.adminTabActive]}
             >
@@ -1404,6 +1593,16 @@ export default function PerfilScreen() {
               </Text>
             </Pressable>
 
+            <Pressable
+              onPress={() => setTabAdmin("metricas")}
+              style={[styles.adminTab, tabAdmin === "metricas" && { backgroundColor: "#0d9488" }]}
+            >
+              <BarChart3 color={tabAdmin === "metricas" ? "#fff" : "#374151"} size={13} />
+              <Text style={[styles.adminTabText, tabAdmin === "metricas" && styles.adminTabTextActive]}>
+                Métricas
+              </Text>
+            </Pressable>
+
             {esSuperAdmin && (
               <Pressable
                 onPress={() => setTabAdmin("qr")}
@@ -1418,6 +1617,246 @@ export default function PerfilScreen() {
           </ScrollView>
 
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+            {tabAdmin === "despacho" && (
+              <>
+                <View style={styles.adminCard}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text style={styles.adminName}>Despacho Puente WhatsApp / Llamada</Text>
+                      <Text style={styles.adminSub}>
+                        {despachoHabilitado
+                          ? "Activo para el arranque en CP3. Apágalo cuando la app camine sola."
+                          : "Pausado. Ya no se usa el puente manual."}
+                      </Text>
+                    </View>
+                    <Switch value={despachoHabilitado} onValueChange={toggleDespachoTemporal} />
+                  </View>
+                </View>
+
+                {despachoHabilitado && (
+                  <>
+                    <View style={styles.adminCard}>
+                      <Text style={[styles.adminName, { marginBottom: 8 }]}>
+                        Choferes aliados de CP3
+                      </Text>
+                      <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
+                        <TextInput
+                          value={nuevoChoferNombre}
+                          onChangeText={setNuevoChoferNombre}
+                          placeholder="Nombre (Ej: Primo Juan)"
+                          style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                        />
+                        <TextInput
+                          value={nuevoChoferTel}
+                          onChangeText={setNuevoChoferTel}
+                          placeholder="Celular (9XXXXXXXX)"
+                          keyboardType="phone-pad"
+                          style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                        />
+                      </View>
+                      <Pressable
+                        onPress={agregarChoferAliado}
+                        style={[styles.activateBtn, { marginBottom: 10 }]}
+                      >
+                        <Text style={styles.activateBtnText}>+ Guardar chofer aliado</Text>
+                      </Pressable>
+
+                      {choferesAliados.length > 0 && (
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                          {choferesAliados.map((ch) => {
+                            const sel = ch.id === choferSelId;
+                            return (
+                              <View
+                                key={ch.id}
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  backgroundColor: sel ? "#ecfdf5" : "#f9fafb",
+                                  borderWidth: 1,
+                                  borderColor: sel ? "#059669" : "#d1d5db",
+                                  borderRadius: 10,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                  marginRight: 8,
+                                }}
+                              >
+                                <Pressable onPress={() => setChoferSelId(ch.id)}>
+                                  <Text
+                                    style={{
+                                      fontSize: 12,
+                                      fontWeight: "800",
+                                      color: sel ? "#065f46" : "#374151",
+                                    }}
+                                  >
+                                    {sel ? "● " : ""}
+                                    {ch.nombre} ({ch.telefono})
+                                  </Text>
+                                </Pressable>
+                                <Pressable onPress={() => quitarChoferAliado(ch.id)}>
+                                  <X color="#dc2626" size={14} />
+                                </Pressable>
+                              </View>
+                            );
+                          })}
+                        </ScrollView>
+                      )}
+                    </View>
+
+                    <Text style={{ fontSize: 15, fontWeight: "800", color: "#111827", marginBottom: 10 }}>
+                      Solicitudes abiertas ({solicitudesAbiertas.length})
+                    </Text>
+
+                    {solicitudesAbiertas.length === 0 ? (
+                      <Text style={styles.emptyAdmin}>No hay solicitudes abiertas ahora.</Text>
+                    ) : (
+                      solicitudesAbiertas.map((sol) => {
+                        const monto = sol.precio ?? sol.precioOferta ?? 0;
+                        return (
+                          <View key={sol.id} style={styles.adminCard}>
+                            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                              <Text style={styles.adminName}>
+                                {sol.caserio || "CP3"} → {sol.destino}
+                              </Text>
+                              <Text style={{ fontSize: 17, fontWeight: "900", color: "#059669" }}>
+                                S/ {monto}
+                              </Text>
+                            </View>
+                            <Text style={styles.adminSub}>
+                              Cliente: {sol.clienteNombre || "Pasajero"}
+                              {sol.clienteTelefono ? ` · Cel: ${sol.clienteTelefono}` : ""}
+                            </Text>
+                            {sol.referencia ? (
+                              <Text style={styles.adminSub}>Ref: {sol.referencia}</Text>
+                            ) : null}
+
+                            <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
+                              <Pressable
+                                onPress={() => despacharWhatsApp(sol)}
+                                style={[
+                                  styles.activateBtn,
+                                  {
+                                    flex: 1,
+                                    backgroundColor: "#16a34a",
+                                    flexDirection: "row",
+                                    justifyContent: "center",
+                                    gap: 5,
+                                  },
+                                ]}
+                              >
+                                <Send color="#fff" size={14} />
+                                <Text style={styles.activateBtnText}>WhatsApp Chofer</Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => llamarChofer(sol)}
+                                style={[
+                                  styles.activateBtn,
+                                  {
+                                    flex: 1,
+                                    backgroundColor: "#0284c7",
+                                    flexDirection: "row",
+                                    justifyContent: "center",
+                                    gap: 5,
+                                  },
+                                ]}
+                              >
+                                <Phone color="#fff" size={14} />
+                                <Text style={styles.activateBtnText}>Llamar Chofer</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </>
+                )}
+              </>
+            )}
+
+            {tabAdmin === "metricas" && (
+              <>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                  <Text style={{ fontSize: 16, fontWeight: "900", color: "#111827" }}>
+                    Tráfico Real Hoy ({getFechaPeruHoy()})
+                  </Text>
+                  <Pressable
+                    onPress={actualizarMetricaManual}
+                    disabled={cargandoMetrica}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      backgroundColor: "#0d9488",
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <RefreshCw color="#fff" size={13} />
+                    <Text style={{ color: "#fff", fontWeight: "800", fontSize: 11 }}>
+                      {cargandoMetrica ? "Leyendo..." : "Actualizar (1 lect.)"}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.adminCard}>
+                  <Text style={{ fontSize: 12, fontWeight: "800", color: "#059669" }}>
+                    👀 VISITAS POR SESIÓN HOY
+                  </Text>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 10 }}>
+                    <View>
+                      <Text style={{ fontSize: 22, fontWeight: "900", color: "#111827" }}>
+                        {Number(metricasHoy.visita_sesion_invitado || 0)}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: "#6b7280" }}>Invitados</Text>
+                    </View>
+                    <View>
+                      <Text style={{ fontSize: 22, fontWeight: "900", color: "#059669" }}>
+                        {Number(metricasHoy.visita_sesion_registrado || 0)}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: "#6b7280" }}>Registrados</Text>
+                    </View>
+                    <View>
+                      <Text style={{ fontSize: 22, fontWeight: "900", color: "#0284c7" }}>
+                        {choferesEnLineaReales.length}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: "#6b7280" }}>Choferes en línea</Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.adminCard}>
+                  <Text style={{ fontSize: 12, fontWeight: "800", color: "#0284c7", marginBottom: 6 }}>
+                    🧩 INGRESOS REALES POR ROL HOY
+                  </Text>
+                  <Text style={styles.adminSub}>
+                    • Invitados: <Text style={{ fontWeight: "800" }}>{rolesContados.invitado}</Text> · Clientes:{" "}
+                    <Text style={{ fontWeight: "800" }}>{rolesContados.cliente}</Text>
+                  </Text>
+                  <Text style={styles.adminSub}>
+                    • Choferes: <Text style={{ fontWeight: "800" }}>{rolesContados.chofer}</Text> · Tiendas/Vendedores:{" "}
+                    <Text style={{ fontWeight: "800" }}>{rolesContados.vendedor}</Text>
+                  </Text>
+                </View>
+
+                <View style={styles.adminCard}>
+                  <Text style={{ fontSize: 12, fontWeight: "800", color: "#0d9488", marginBottom: 6 }}>
+                    🕒 CRONOGRAMA POR HORAS HOY
+                  </Text>
+                  {horasActivas.length === 0 ? (
+                    <Text style={styles.adminSub}>Sin visitas registradas por hora aún hoy.</Text>
+                  ) : (
+                    horasActivas.map((h) => (
+                      <Text key={h.hora} style={styles.adminSub}>
+                        • {h.hora}: <Text style={{ fontWeight: "800" }}>{h.cant}</Text>{" "}
+                        {h.cant === 1 ? "ingreso" : "ingresos"}
+                      </Text>
+                    ))
+                  )}
+                </View>
+              </>
+            )}
+
             {tabAdmin === "alertas" && (
               <>
                 <Text style={{ fontSize: 15, fontWeight: "900", color: "#111827", marginBottom: 4 }}>

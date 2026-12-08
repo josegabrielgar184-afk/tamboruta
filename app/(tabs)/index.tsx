@@ -1494,6 +1494,7 @@ export default function RutasScreen() {
               `Zona ${perfil?.caserio ?? storeUser?.caserio ?? 'CP3 - Tambogrande'}`
             }
             motos={motosEnLinea}
+            motosVisibles={disponibilidadCP3.motosVisibles}
           />
           <Pressable
             onPress={ubicarEnMapaPrincipal}
