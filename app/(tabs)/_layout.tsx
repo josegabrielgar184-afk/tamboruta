@@ -16,7 +16,7 @@ import { onSnapshot, doc, setDoc, collection, query, where } from "firebase/fire
 import { MessageSquare, Home, Store, User, Shield, MessageCircle } from "lucide-react-native";
 import { auth, db } from "@/lib/firebase";
 import { useAuthStore } from "@/store/useAuthStore";
-
+import { DIAS_PRUEBA_GRATIS, activarPruebaGratis } from "@/lib/membresias";
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === "web") {
     window.alert(`${titulo}: ${mensaje}`);
@@ -187,13 +187,18 @@ export default function TabsLayout() {
           rol,
           tipoVehiculo: rol === "chofer" ? tipoVehiculo : null,
           rolBloqueado: true,
-          estadoMembresia: "trial",
-          plan: "plata",
-          fechaVencimiento: Date.now() + 15 * 24 * 60 * 60 * 1000,
-          mesesPagados: 0,
         },
         { merge: true }
       );
+      // Prueba gratis única y compartida (lib/membresias): solo para chofer/tienda,
+      // no pisa días pagados y no se repite si la cuenta ya la usó.
+      if (rol === "chofer" || rol === "tienda") {
+        const prueba = await activarPruebaGratis(uid);
+        if (prueba.otorgada) {
+          // Solo marca "trial" si de verdad se otorgó (no pisa el estado de un plan pagado)
+          await setDoc(doc(db, "usuarios", uid), { estadoMembresia: "trial" }, { merge: true });
+        }
+      }
       setRequiereOnboarding(false);
     } catch (error: any) {
       mostrarAlerta("Error al guardar", error?.message || "Intenta nuevamente.");
@@ -303,7 +308,7 @@ export default function TabsLayout() {
           >
             <Text style={styles.title}>Completa tu Registro</Text>
             <Text style={styles.warning}>
-              Tu rol será permanente y recibirás 15 días gratis de prueba.
+              Tu rol será permanente. Choferes y tiendas reciben {DIAS_PRUEBA_GRATIS} días gratis de prueba (una sola vez).
             </Text>
 
             <View style={styles.roleRow}>

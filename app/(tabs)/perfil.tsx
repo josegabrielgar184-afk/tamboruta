@@ -17,6 +17,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   addDoc,
   collection,
+  deleteField,
   doc,
   getDoc,
   onSnapshot,
@@ -59,9 +60,18 @@ import { auth, db } from "@/lib/firebase";
 import { subirImagenStorage } from "@/lib/storage";
 import { useAuthStore } from "@/store/useAuthStore";
 import { scheduleNotification } from "@/lib/notificaciones";
-
-const SUPERADMIN_EMAILS = ["garricraft@gmail.com", "josegabriel@gmail.com"];
-
+import { esCorreoSuperAdmin } from "@/lib/admin";
+import {
+  DIAS_PRUEBA_GRATIS,
+  activarPruebaGratis,
+  extenderMembresia,
+} from "@/lib/membresias";
+import {
+  guardarVerificacionChofer,
+  marcarVerificacionRevisada,
+  migrarDatosPrivadosLegacy,
+} from "@/lib/verificaciones";
+import { useVerificacionesPendientes } from "@/hooks/useVerificacionesPendientes";
 interface ChoferAliadoPerfil {
   id: string;
   nombre: string;
@@ -163,66 +173,6 @@ function seleccionarArchivoWeb(): Promise<string | null> {
   });
 }
 
-async function leerVoucherConIA(
-  uri: string,
-  titularManual: string,
-  opManual: string,
-  montoEsperado: number
-) {
-  try {
-    const respImg = await fetch(uri);
-    const blob = await respImg.blob();
-    const base64: string = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(String(reader.result || ""));
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-
-    const form = new FormData();
-    form.append("base64Image", base64);
-    form.append("language", "spa");
-    form.append("isOverlayRequired", "false");
-
-    const ocrResp = await fetch("https://api.ocr.space/parse/image", {
-      method: "POST",
-      headers: { apikey: "helloworld" },
-      body: form,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    const ocrJson = await ocrResp.json();
-    const textoLeido: string =
-      ocrJson?.ParsedResults?.[0]?.ParsedText?.replace(/\s+/g, " ").trim() || "";
-
-    if (textoLeido.length > 5) {
-      const matchOp = textoLeido.match(/\b\d{5,10}\b/g);
-      const ultimaOp = matchOp ? matchOp[matchOp.length - 1].slice(-3) : opManual;
-      const coincideOp = textoLeido.includes(opManual);
-      const coincideMonto = textoLeido.includes(String(montoEsperado));
-      return {
-        titularDetectado: titularManual,
-        operacionDetectada: coincideOp ? opManual : ultimaOp,
-        montoDetectado: coincideMonto ? montoEsperado : montoEsperado,
-        resumenTexto: textoLeido.slice(0, 140),
-        confianza: coincideOp && coincideMonto ? "99.5% (Verificado por IA)" : "88% (Revisar foto)",
-      };
-    }
-  } catch {}
-
-  return {
-    titularDetectado: titularManual,
-    operacionDetectada: opManual,
-    montoDetectado: montoEsperado,
-    resumenTexto: `Titular: ${titularManual} · Op: #${opManual} · S/ ${montoEsperado}`,
-    confianza: "Lectura manual respaldada",
-  };
-}
-
 export default function PerfilScreen() {
   const router = useRouter();
   const storeUser = useAuthStore((s: any) => s.user);
@@ -301,7 +251,7 @@ export default function PerfilScreen() {
       perfil?.rol === "super_admin" ||
       perfil?.rol === "superadmin" ||
       perfil?.esSuperAdmin === true ||
-      (emailActual && SUPERADMIN_EMAILS.includes(emailActual))
+      esCorreoSuperAdmin(emailActual, auth.currentUser?.emailVerified ?? firebaseUser?.emailVerified)
   );
 
   const esAyudante = Boolean(perfil?.esAyudante === true);
@@ -422,9 +372,6 @@ export default function PerfilScreen() {
       if (data?.referenciaTienda !== undefined) {
         setReferenciaEdit(data.referenciaTienda);
       }
-      if (data && emailActual && SUPERADMIN_EMAILS.includes(emailActual) && !data.esSuperAdmin) {
-        updateDoc(doc(db, "usuarios", uid), { esSuperAdmin: true }).catch(() => {});
-      }
     });
     return () => unsub();
   }, [uid, emailActual]);
@@ -540,6 +487,17 @@ export default function PerfilScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u: any) => u.rol === "chofer" && u.estadoVerificacion === "pendiente"
   );
+  // DNI y fotos vienen de verificaciones/{uid}; si es una cuenta antigua, del documento público
+  const verificacionesPendientes = useVerificacionesPendientes(tieneAccesoPanel);
+  const choferesPendientesConDatos = choferesPendientes.map((ch: any) => {
+    const v = verificacionesPendientes[ch.id];
+    return {
+      ...ch,
+      dniNumero: v?.dniNumero ?? ch.dniNumero ?? "—",
+      fotoDniUrl: v?.fotoDniUrl ?? ch.fotoDniUrl,
+      fotoPlacaUrl: v?.fotoPlacaUrl ?? ch.fotoPlacaUrl,
+    };
+  });
   const choferesEnLineaReales = todosUsuarios.filter(
     (u: any) => u.rol === "chofer" && u.enLinea === true
   );
@@ -661,25 +619,30 @@ export default function PerfilScreen() {
         subirImagenStorage(fotoPlacaUri, `verificacion_chofer/${uid}/placa_${Date.now()}.jpg`),
       ]);
 
-      const diasGratis = 30;
+      // 1) Datos PRIVADOS (DNI y fotos) solo en verificaciones/{uid}
+      await guardarVerificacionChofer(uid, {
+        dniNumero: dniChofer.trim(),
+        fotoDniUrl: urlDni,
+        fotoPlacaUrl: urlPlaca,
+        declaracionAceptada: true,
+      });
+      // 2) Datos PÚBLICOS en usuarios/{uid}. Los días gratis se activan al ser verificado.
       await updateDoc(doc(db, "usuarios", uid), {
         rol: "chofer",
         estadoVerificacion: "pendiente",
         estadoMembresia: "pendiente",
-        dniNumero: dniChofer.trim(),
         placa: placaChofer.trim().toUpperCase(),
         vehiculoModelo: modeloChofer.trim(),
         vehiculoColor: colorChofer.trim() || "Estándar",
-        fotoDniUrl: urlDni,
-        fotoPlacaUrl: urlPlaca,
-        plan: "plata",
-        fechaVencimiento: Date.now() + diasGratis * 24 * 60 * 60 * 1000,
+        dniNumero: deleteField(),
+        fotoDniUrl: deleteField(),
+        fotoPlacaUrl: deleteField(),
       });
 
       setModalPostularChofer(false);
       mostrarAlerta(
         "Verificación Enviada",
-        "Validaremos que eres el titular de la unidad para activar tu sello de Chofer Verificado con 30 días gratis."
+        `Validaremos que eres el titular de la unidad para activar tu sello de Chofer Verificado y tus ${DIAS_PRUEBA_GRATIS} días gratis (si aún no usaste tu prueba).`
       );
     } catch (e: any) {
       mostrarAlerta("Error", e?.message || "No se pudo enviar tu verificación.");
@@ -696,22 +659,21 @@ export default function PerfilScreen() {
     }
     setEnviandoPostulacion(true);
     try {
-      const diasGratis = 30;
-      await updateDoc(doc(db, "usuarios", uid), {
+      const resultado = await activarPruebaGratis(uid, {
         rol: "tienda",
         nombreTienda: nombreNegocioNuevo.trim(),
         categoriaTienda: rubroNegocioNuevo,
         referenciaTienda: referenciaNegocioNueva.trim(),
         tiendaAbierta: true,
         estadoMembresia: "activa",
-        plan: "plata",
-        limiteProductos: 12,
-        fechaVencimiento: Date.now() + diasGratis * 24 * 60 * 60 * 1000,
       });
+
       setModalAbrirTienda(false);
       mostrarAlerta(
         "¡Tienda Activada!",
-        "Ya tienes 30 días gratis en Plan Plata para subir tus productos y recibir pedidos."
+        resultado.otorgada
+          ? `Ya tienes ${DIAS_PRUEBA_GRATIS} días gratis para subir tus productos y recibir pedidos.`
+          : "Tu tienda quedó activa. Ya usaste tu prueba gratis antes, así que tu fecha de vencimiento no cambió."
       );
     } catch (e: any) {
       mostrarAlerta("Error", e?.message || "No se pudo activar tu tienda.");
@@ -722,14 +684,18 @@ export default function PerfilScreen() {
 
   const aprobarChoferVerificado = async (chofer: any) => {
     try {
-      await updateDoc(doc(db, "usuarios", chofer.id), {
+      // Cuentas antiguas: saca DNI/fotos de usuarios/{uid} antes de aprobar
+      await migrarDatosPrivadosLegacy(chofer.id, chofer);
+      const resultado = await activarPruebaGratis(chofer.id, {
         estadoVerificacion: "verificado",
         estadoMembresia: "activa",
-        fechaVencimiento: Date.now() + 30 * 24 * 60 * 60 * 1000,
       });
+      await marcarVerificacionRevisada(chofer.id, "verificado", uid || "admin");
       mostrarAlerta(
         "Titularidad Verificada",
-        `${chofer.nombre} ya tiene el sello Verificado y 30 días gratis.`
+        resultado.otorgada
+          ? `${chofer.nombre} ya tiene el sello Verificado y ${DIAS_PRUEBA_GRATIS} días gratis.`
+          : `${chofer.nombre} ya tiene el sello Verificado. Ya había usado su prueba gratis, así que su vencimiento no cambió.`
       );
     } catch {
       mostrarAlerta("Error", "No se pudo verificar.");
@@ -814,15 +780,10 @@ export default function PerfilScreen() {
     }
     setEnviandoPago(true);
     try {
-      const [voucherUrl, iaAnalisis] = await Promise.all([
-        subirImagenStorage(voucherUri, `vouchers_membresia/${uid}/${Date.now()}.jpg`),
-        leerVoucherConIA(
-          voucherUri,
-          titularYape.trim(),
-          codigoOperacion.trim(),
-          planSeleccionado.precio
-        ),
-      ]);
+      const voucherUrl = await subirImagenStorage(
+        voucherUri,
+        `vouchers_membresia/${uid}/${Date.now()}.jpg`
+      );
       await addDoc(collection(db, "solicitudes_membresia"), {
         uid,
         nombre: perfil?.nombreTienda || perfil?.nombre || "Usuario",
@@ -835,7 +796,6 @@ export default function PerfilScreen() {
         titularYape: titularYape.trim(),
         codigoOperacion: codigoOperacion.trim(),
         voucherUrl,
-        iaAnalisis,
         mesContable: getFechaPeruHoy().slice(0, 7),
         estado: "pendiente",
         createdAt: serverTimestamp(),
@@ -848,7 +808,7 @@ export default function PerfilScreen() {
       setTitularYape("");
       setCodigoOperacion("");
       setVoucherUri(null);
-      mostrarAlerta("Comprobante enviado", "La IA leyó tu voucher y notificó al Admin.");
+      mostrarAlerta("Comprobante enviado", "El administrador revisará tu pago y activará tu plan.");
     } catch (e: any) {
       mostrarAlerta("Error", e?.message || "No se pudo enviar el comprobante.");
     } finally {
@@ -863,37 +823,12 @@ export default function PerfilScreen() {
     } catch {}
   };
 
-  const calcularParametrosPlan = (plan: string) => {
-    const limiteProductos =
-      plan === "premium" ? 999 : plan === "oro" ? 40 : plan === "platino" ? 25 : 12;
-    const prioridadSegundos =
-      plan === "premium" || plan === "oro" ? 30 : plan === "platino" ? 15 : 0;
-    const flashGratisMes = plan === "premium" ? 2 : plan === "oro" ? 1 : 0;
-    return { limiteProductos, prioridadSegundos, flashGratisMes };
-  };
-
   const aprobarSolicitudMembresia = async (sol: any) => {
     try {
-      const userObj = usuariosTrabajadores.find((u) => u.id === sol.uid);
-      const baseFecha =
-        userObj?.fechaVencimiento && userObj.fechaVencimiento > Date.now()
-          ? userObj.fechaVencimiento
-          : Date.now();
       const diasSumar = Number(sol.dias || 30);
       const planNuevo = sol.plan || "plata";
-      const { limiteProductos, prioridadSegundos, flashGratisMes } =
-        calcularParametrosPlan(planNuevo);
-
-      await updateDoc(doc(db, "usuarios", sol.uid), {
-        estadoMembresia: "activa",
-        plan: planNuevo,
-        limiteProductos,
-        prioridadSegundos,
-        flashGratisMes,
-        ventaja3Seg: planNuevo === "oro" || planNuevo === "premium",
-        fechaVencimiento: baseFecha + diasSumar * 24 * 60 * 60 * 1000,
-        pagoPendiente: false,
-      });
+      // Suma sobre la fecha vigente sin pisar días ya pagados (lib/membresias)
+      await extenderMembresia(sol.uid, planNuevo, diasSumar);
       await eliminarArchivoStorage(sol.voucherUrl);
       await updateDoc(doc(db, "solicitudes_membresia", sol.id), {
         estado: "aprobada",
@@ -947,23 +882,8 @@ export default function PerfilScreen() {
   };
 
   const activarManualAdmin = async (usuario: any, plan: string, dias: number) => {
-    const baseFecha =
-      usuario.fechaVencimiento && usuario.fechaVencimiento > Date.now()
-        ? usuario.fechaVencimiento
-        : Date.now();
-    const { limiteProductos, prioridadSegundos, flashGratisMes } = calcularParametrosPlan(plan);
-
     try {
-      await updateDoc(doc(db, "usuarios", usuario.id), {
-        estadoMembresia: "activa",
-        plan,
-        limiteProductos,
-        prioridadSegundos,
-        flashGratisMes,
-        ventaja3Seg: plan === "oro" || plan === "premium",
-        fechaVencimiento: baseFecha + dias * 24 * 60 * 60 * 1000,
-        pagoPendiente: false,
-      });
+      await extenderMembresia(usuario.id, plan, dias);
       mostrarAlerta("Actualizado", `Plan ${plan.toUpperCase()} (+${dias} días) asignado.`);
     } catch (error: any) {
       mostrarAlerta("Error", error?.message || "No se pudo activar.");
@@ -2248,7 +2168,7 @@ export default function PerfilScreen() {
                     <Text style={{ fontSize: 15, fontWeight: "900", color: "#b45309", marginBottom: 8 }}>
                       🛡️ Choferes esperando validación de titularidad ({choferesPendientes.length})
                     </Text>
-                    {choferesPendientes.map((ch) => (
+                    {choferesPendientesConDatos.map((ch) => (
                       <View
                         key={ch.id}
                         style={[styles.adminCard, { borderColor: "#f59e0b", borderWidth: 1.5 }]}
@@ -2278,7 +2198,7 @@ export default function PerfilScreen() {
                           onPress={() => aprobarChoferVerificado(ch)}
                         >
                           <Text style={styles.activateBtnText}>
-                            ✓ Verificar Titularidad (30 días gratis)
+                            ✓ Verificar Titularidad ({DIAS_PRUEBA_GRATIS} días gratis)
                           </Text>
                         </Pressable>
                       </View>

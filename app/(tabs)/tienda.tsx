@@ -27,6 +27,7 @@ import {
   doc,
   serverTimestamp,
   getDocs,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   Zap,
@@ -43,13 +44,27 @@ import {
   MapPin,
   ClipboardList,
   QrCode,
+  Search,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { db, auth } from '@/lib/firebase';
 import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
-import type { CategoriaTienda, Usuario } from '@/types';
+import type { Usuario } from '@/types';
+import {
+  CATEGORIAS_PRODUCTO,
+  CATEGORIA_POR_DEFECTO,
+  actualizarProducto,
+  compartirEnlaceTienda,
+  estaAgotado,
+  normalizarCategoria,
+  normalizarTexto,
+  publicarProducto,
+  textoPrecio,
+  textoStock,
+} from '@/lib/productos';
+import { pedirMotivoYReportar } from '@/lib/reportes';
 
 interface Producto {
   id: string;
@@ -59,7 +74,8 @@ interface Producto {
   nombre: string;
   descripcion: string;
   precio?: number | null;
-  stock: number;
+  /** null = la tienda no controla stock; 0 = Agotado */
+  stock?: number | null;
   flash: boolean;
   flashExpiraEn?: number;
   categoria: string;
@@ -79,26 +95,12 @@ interface MiPedidoCliente {
   caserioCliente?: string;
   cantidad: number;
   nota?: string;
-  estado: 'pendiente' | 'confirmada' | 'rechazada';
+  estado: 'pendiente' | 'confirmada' | 'rechazada' | 'entregada' | 'cancelada';
   createdAt?: any;
 }
 
-const CATEGORIAS: string[] = [
-  'Todas',
-  'Pollerías',
-  'Bodegas',
-  'Ferreterías',
-  'Carnicerías',
-  'Farmacias',
-];
-
-const CATEGORIAS_PRODUCTO: string[] = [
-  'Pollerías',
-  'Bodegas',
-  'Ferreterías',
-  'Carnicerías',
-  'Farmacias',
-];
+// Filtro: "Todas" + categorías reales de producto (lib/productos.ts)
+const CATEGORIAS: string[] = ['Todas', ...CATEGORIAS_PRODUCTO];
 
 const tienePrecio = (p: Producto) => p.precio != null && Number(p.precio) > 0;
 
@@ -224,6 +226,7 @@ export default function TiendaScreen() {
   const [modalMisPedidos, setModalMisPedidos] = useState(false);
   const [loading, setLoading] = useState(true);
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
+  const [busqueda, setBusqueda] = useState('');
 
   const flashScrollRef = useRef<any>(null);
   const flashIndexRef = useRef(0);
@@ -241,7 +244,7 @@ export default function TiendaScreen() {
   const [nuevoNombre, setNuevoNombre] = useState('');
   const [nuevoPrecio, setNuevoPrecio] = useState('');
   const [nuevoStock, setNuevoStock] = useState('10');
-  const [nuevaCategoria, setNuevaCategoria] = useState<string>('Bodegas');
+  const [nuevaCategoria, setNuevaCategoria] = useState<string>(CATEGORIA_POR_DEFECTO);
   const [nuevaDescripcion, setNuevaDescripcion] = useState('');
   const [nuevaImagenUrl, setNuevaImagenUrl] = useState('');
   const [subiendoFoto, setSubiendoFoto] = useState(false);
@@ -258,6 +261,7 @@ export default function TiendaScreen() {
   const [editPrecio, setEditPrecio] = useState('');
   const [editStock, setEditStock] = useState('');
   const [editDescripcion, setEditDescripcion] = useState('');
+  const [editCategoria, setEditCategoria] = useState<string>(CATEGORIA_POR_DEFECTO);
 
   useEffect(() => {
     if (!uid || esTienda) {
@@ -304,10 +308,15 @@ export default function TiendaScreen() {
     return unsub;
   }, []);
 
-  const productosFiltrados =
-    categoriaSel === 'Todas'
-      ? productos
-      : productos.filter((p) => p.categoria === categoriaSel);
+  const busquedaNormalizada = normalizarTexto(busqueda);
+  const productosFiltrados = productos.filter((p) => {
+    if (categoriaSel !== 'Todas' && normalizarCategoria(p.categoria) !== categoriaSel) return false;
+    if (!busquedaNormalizada) return true;
+    return (
+      normalizarTexto(p.nombre).includes(busquedaNormalizada) ||
+      normalizarTexto(p.tiendaNombre).includes(busquedaNormalizada)
+    );
+  });
 
   const flash = productosFiltrados.filter((p) => p.flash);
   const normales = productosFiltrados.filter((p) => !p.flash);
@@ -415,13 +424,17 @@ export default function TiendaScreen() {
     setEnviandoFlash(true);
     try {
       if (usaCupoGratis) {
-        await updateDoc(doc(db, 'productos', productoFlashSel.id), {
+        // Una sola operación atómica: activa el Flash y descuenta 1 cupo.
+        // firestore.rules exige que ambas escrituras vayan juntas.
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'productos', productoFlashSel.id), {
           flash: true,
           flashExpiraEn: Date.now() + 24 * 60 * 60 * 1000,
         });
-        await updateDoc(doc(db, 'usuarios', uid), {
+        batch.update(doc(db, 'usuarios', uid), {
           flashGratisMes: Math.max(0, cuposFlashGratis - 1),
         });
+        await batch.commit();
         setModalFlash(false);
         mostrarAlerta(
           '⚡ ¡Modo Flash Activado!',
@@ -503,24 +516,14 @@ export default function TiendaScreen() {
 
     setProcesandoReserva(true);
     try {
-      const precioLimpio = nuevoPrecio.trim().replace(',', '.');
-      const precioNum = precioLimpio === '' ? null : Number(precioLimpio);
-      const precioVal = precioNum != null && !Number.isNaN(precioNum) ? precioNum : null;
-
-      await addDoc(collection(db, 'productos'), {
-        tiendaUid: uid,
-        tiendaNombre: perfil?.nombreTienda || perfil?.nombre || user?.nombre || 'Tienda Local',
-        tiendaPlan: planActual,
-        nombre: nuevoNombre.trim(),
-        descripcion: nuevaDescripcion.trim(),
-        precio: precioVal,
-        stock: Number(nuevoStock) || 1,
-        flash: false,
-        flashExpiraEn: null,
-        activo: true,
-        categoria: nuevaCategoria as CategoriaTienda,
+      // Función única compartida con Reservas (lib/productos.ts)
+      await publicarProducto(uid, perfil ?? { nombre: user?.nombre }, {
+        nombre: nuevoNombre,
+        descripcion: nuevaDescripcion,
+        precioTexto: nuevoPrecio,
+        stockTexto: nuevoStock,
+        categoria: nuevaCategoria,
         imagenUrl: nuevaImagenUrl || null,
-        createdAt: serverTimestamp(),
       });
 
       setModalNuevoProd(false);
@@ -549,11 +552,25 @@ export default function TiendaScreen() {
       mostrarAlerta('Cantidad inválida', 'Ingresa una cantidad válida.');
       return;
     }
-    if (!dniReserva.trim() || dniReserva.trim().length !== 8) {
+    if (cant > 100) {
+      mostrarAlerta('Cantidad muy alta', 'Puedes pedir hasta 100 unidades por pedido.');
+      return;
+    }
+    if (estaAgotado(modalReserva.stock)) {
+      mostrarAlerta('Agotado', 'Este producto está agotado. Escríbele a la tienda por el chat.');
+      return;
+    }
+    if (typeof modalReserva.stock === 'number' && cant > modalReserva.stock) {
       mostrarAlerta(
-        'DNI obligatorio',
-        'Ingresa un número de DNI válido de 8 dígitos para confirmar tu reserva.'
+        'No alcanza el stock',
+        `La tienda tiene ${modalReserva.stock} disponible(s). Pide esa cantidad o consulta por el chat.`
       );
+      return;
+    }
+    // DNI opcional: si lo escribe, debe tener 8 dígitos
+    const dniLimpio = dniReserva.replace(/\D/g, '');
+    if (dniLimpio && dniLimpio.length !== 8) {
+      mostrarAlerta('DNI incompleto', 'El DNI tiene 8 dígitos. Puedes dejarlo vacío si prefieres.');
       return;
     }
     if (!caserioReserva.trim()) {
@@ -570,7 +587,7 @@ export default function TiendaScreen() {
         tiendaUid: modalReserva.tiendaUid,
         clienteUid: uid,
         clienteNombre: perfil?.nombre || user?.nombre || 'Cliente',
-        dniCliente: enmascararDni(dniReserva.trim()),
+        ...(dniLimpio ? { dniCliente: enmascararDni(dniLimpio) } : {}),
         caserioCliente: caserioReserva.trim(),
         cantidad: cant,
         nota: notaReserva.trim(),
@@ -598,23 +615,21 @@ export default function TiendaScreen() {
     setModalEditar(prod);
     setEditNombre(prod.nombre);
     setEditPrecio(prod.precio != null ? String(prod.precio) : '');
-    setEditStock(String(prod.stock));
+    setEditStock(typeof prod.stock === 'number' ? String(prod.stock) : '');
     setEditDescripcion(prod.descripcion || '');
+    setEditCategoria(normalizarCategoria(prod.categoria));
   };
 
   const guardarEdicion = async () => {
     if (!modalEditar || procesandoReserva) return;
     setProcesandoReserva(true);
     try {
-      const precioLimpio = editPrecio.trim().replace(',', '.');
-      const precioNum = precioLimpio === '' ? null : Number(precioLimpio);
-      const precioVal = precioNum != null && !Number.isNaN(precioNum) ? precioNum : null;
-
-      await updateDoc(doc(db, 'productos', modalEditar.id), {
-        nombre: editNombre.trim(),
-        precio: precioVal,
-        stock: Number(editStock) || 1,
-        descripcion: editDescripcion.trim(),
+      await actualizarProducto(modalEditar.id, {
+        nombre: editNombre,
+        descripcion: editDescripcion,
+        precioTexto: editPrecio,
+        stockTexto: editStock,
+        categoria: editCategoria,
       });
       mostrarAlerta('Actualizado', 'Tu producto ha sido modificado.');
       setModalEditar(null);
@@ -706,7 +721,7 @@ export default function TiendaScreen() {
 
   const renderPrecio = (p: Producto) => {
     if (tienePrecio(p)) {
-      return <Text style={styles.cardPrecio}>S/ {p.precio}</Text>;
+      return <Text style={styles.cardPrecio}>{textoPrecio(p.precio)}</Text>;
     }
     return <Text style={styles.cardConsultar}>Consultar</Text>;
   };
@@ -780,7 +795,16 @@ export default function TiendaScreen() {
 
         <View style={styles.cardPrecioRow}>
           {renderPrecio(item)}
-          <Text style={styles.cardStock}>Stk: {item.stock}</Text>
+          {textoStock(item.stock) ? (
+            <Text
+              style={[
+                styles.cardStock,
+                estaAgotado(item.stock) && { color: '#dc2626', fontWeight: '800' },
+              ]}
+            >
+              {textoStock(item.stock)}
+            </Text>
+          ) : null}
         </View>
 
         {esMio ? (
@@ -796,16 +820,40 @@ export default function TiendaScreen() {
           <View style={styles.cardActions}>
             <Pressable
               onPress={() => manejarClicPedirProducto(item, localAbierto)}
-              style={[styles.btnReservar, !localAbierto && { backgroundColor: '#9ca3af' }]}
+              disabled={estaAgotado(item.stock)}
+              style={[
+                styles.btnReservar,
+                (!localAbierto || estaAgotado(item.stock)) && { backgroundColor: '#9ca3af' },
+              ]}
             >
               <Text style={styles.btnReservarTxt}>
-                {localAbierto ? 'Pedir / Reservar' : 'Cerrado'}
+                {estaAgotado(item.stock) ? 'Agotado' : localAbierto ? 'Pedir / Reservar' : 'Cerrado'}
               </Text>
             </Pressable>
             <Pressable onPress={() => contactarVendedor(item)} style={styles.btnChat}>
               <MessageCircle color="#0284c7" size={16} />
             </Pressable>
           </View>
+        )}
+
+        {!esMio && (
+          <Pressable
+            onPress={() =>
+              pedirMotivoYReportar({
+                tipo: 'producto',
+                referenciaId: item.id,
+                acusadoUid: item.tiendaUid,
+                acusadoNombre: item.tiendaNombre,
+                resumen: item.nombre,
+                reportanteUid: uid,
+                reportanteNombre: perfil?.nombre || user?.nombre,
+              })
+            }
+            hitSlop={6}
+            style={{ alignSelf: 'flex-end', marginTop: 4 }}
+          >
+            <Text style={{ fontSize: 10, color: '#9ca3af', fontWeight: '700' }}>⚑ Reportar</Text>
+          </Pressable>
         )}
       </View>
     );
@@ -901,6 +949,7 @@ export default function TiendaScreen() {
               </Pressable>
             </View>
           ) : (
+            <>
             <View
               style={{
                 backgroundColor: '#fff',
@@ -958,6 +1007,31 @@ export default function TiendaScreen() {
                 <Text style={{ color: '#111827', fontWeight: '900', fontSize: 12 }}>Flash</Text>
               </Pressable>
             </View>
+            {uid ? (
+              <Pressable
+                onPress={() =>
+                  compartirEnlaceTienda(uid, perfil?.nombreTienda || perfil?.nombre || 'Mi tienda')
+                    .then((r) => {
+                      if (r === 'copiado') {
+                        mostrarAlerta('Enlace copiado', 'Pégalo donde quieras para que vean tu catálogo.');
+                      }
+                    })
+                    .catch(() => mostrarAlerta('Error', 'No se pudo compartir el enlace.'))
+                }
+                style={{
+                  marginTop: 8,
+                  backgroundColor: '#059669',
+                  paddingVertical: 10,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                  🔗 Compartir enlace de mi tienda
+                </Text>
+              </Pressable>
+            ) : null}
+            </>
           )}
         </View>
       )}
@@ -1007,6 +1081,35 @@ export default function TiendaScreen() {
             );
           })}
         </ScrollView>
+        <View
+          style={{
+            marginHorizontal: 20,
+            marginTop: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            backgroundColor: '#f3f4f6',
+            borderRadius: 12,
+            paddingHorizontal: 10,
+            borderWidth: 1,
+            borderColor: '#e5e7eb',
+          }}
+        >
+          <Search color="#6b7280" size={16} />
+          <TextInput
+            value={busqueda}
+            onChangeText={setBusqueda}
+            placeholder="Buscar producto o tienda (ej: pollo, gas, arroz)"
+            placeholderTextColor="#9ca3af"
+            style={{ flex: 1, paddingVertical: 8, fontSize: 13, color: '#111827' }}
+            returnKeyType="search"
+          />
+          {busqueda ? (
+            <Pressable onPress={() => setBusqueda('')} hitSlop={8}>
+              <X color="#6b7280" size={16} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       <FlatList
@@ -1207,7 +1310,9 @@ export default function TiendaScreen() {
             <View style={{ alignItems: 'center', marginTop: 40 }}>
               <Store color="#d1d5db" size={40} />
               <Text style={{ color: '#9ca3af', marginTop: 12 }}>
-                No hay productos en esta categoría.
+                {busqueda.trim()
+                  ? `No encontramos "${busqueda.trim()}". Prueba con otra palabra.`
+                  : 'No hay productos en esta categoría.'}
               </Text>
             </View>
           )
@@ -1299,18 +1404,22 @@ export default function TiendaScreen() {
                           fontSize: 12,
                           fontWeight: '800',
                           color:
-                            item.estado === 'confirmada'
+                            item.estado === 'confirmada' || item.estado === 'entregada'
                               ? '#059669'
-                              : item.estado === 'rechazada'
+                              : item.estado === 'rechazada' || item.estado === 'cancelada'
                                 ? '#dc2626'
                                 : '#d97706',
                         }}
                       >
-                        {item.estado === 'confirmada'
-                          ? '✓ Confirmado'
-                          : item.estado === 'rechazada'
-                            ? '✕ Rechazado'
-                            : '⏳ Pendiente'}
+                        {item.estado === 'entregada'
+                          ? '📦 Entregado'
+                          : item.estado === 'confirmada'
+                            ? '✓ Confirmado'
+                            : item.estado === 'rechazada'
+                              ? '✕ Rechazado'
+                              : item.estado === 'cancelada'
+                                ? '✕ Cancelado'
+                                : '⏳ Pendiente'}
                       </Text>
                     </View>
 
@@ -1642,18 +1751,18 @@ export default function TiendaScreen() {
                 <TextInput
                   value={nuevoPrecio}
                   onChangeText={setNuevoPrecio}
-                  keyboardType="numeric"
-                  placeholder="Vacío = Consultar"
+                  keyboardType="decimal-pad"
+                  placeholder="Ej: 3,50 · Vacío = Consultar"
                   style={styles.input}
                 />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.label}>Stock disponible</Text>
+                <Text style={styles.label}>Stock (0 = Agotado)</Text>
                 <TextInput
                   value={nuevoStock}
                   onChangeText={setNuevoStock}
                   keyboardType="numeric"
-                  placeholder="10"
+                  placeholder="Vacío = no controlo"
                   style={styles.input}
                 />
               </View>
@@ -1781,8 +1890,8 @@ export default function TiendaScreen() {
               }}
             >
               <Text style={{ fontSize: 12, color: '#92400e', fontWeight: '700' }}>
-                🛡️ Medida Antifraude: Ingresa tu DNI de 8 dígitos para validar tu pedido (solo se
-                mostrarán los últimos 4 dígitos) y tu caserío de entrega.
+                📍 Escribe tu caserío o sector para coordinar la entrega. El DNI es opcional (la
+                tienda solo verá los últimos 4 dígitos).
               </Text>
             </View>
 
@@ -1795,7 +1904,7 @@ export default function TiendaScreen() {
               style={styles.input}
             />
 
-            <Text style={styles.label}>Tu Nro de DNI (8 dígitos) *</Text>
+            <Text style={styles.label}>Tu DNI (opcional)</Text>
             <TextInput
               value={dniReserva}
               onChangeText={setDniReserva}
@@ -1835,7 +1944,7 @@ export default function TiendaScreen() {
               }}
             >
               <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
-                {procesandoReserva ? 'Enviando...' : 'Confirmar pedido seguro'}
+                {procesandoReserva ? 'Enviando...' : 'Enviar pedido'}
               </Text>
             </Pressable>
           </ScrollView>
@@ -1930,7 +2039,8 @@ export default function TiendaScreen() {
                   <View style={{ marginLeft: 12, flex: 1 }}>
                     <Text style={{ fontWeight: '700', color: '#111827' }}>{item.nombre}</Text>
                     <Text style={{ color: '#059669', fontWeight: '700' }}>
-                      {tienePrecio(item) ? `S/ ${item.precio}` : 'Consultar'}
+                      {textoPrecio(item.precio)}
+                      {textoStock(item.stock) ? ` · ${textoStock(item.stock)}` : ''}
                     </Text>
                   </View>
                 </View>
@@ -1982,21 +2092,49 @@ export default function TiendaScreen() {
                 <TextInput
                   value={editPrecio}
                   onChangeText={setEditPrecio}
-                  keyboardType="numeric"
-                  placeholder="Vacío = Consultar"
+                  keyboardType="decimal-pad"
+                  placeholder="Ej: 3,50 · Vacío = Consultar"
                   style={styles.input}
                 />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.label}>Stock</Text>
+                <Text style={styles.label}>Stock (0 = Agotado)</Text>
                 <TextInput
                   value={editStock}
                   onChangeText={setEditStock}
                   keyboardType="numeric"
+                  placeholder="Vacío = no controlo"
                   style={styles.input}
                 />
               </View>
             </View>
+
+            <Text style={styles.label}>Categoría</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+              {CATEGORIAS_PRODUCTO.map((cat) => (
+                <Pressable
+                  key={cat}
+                  onPress={() => setEditCategoria(cat)}
+                  style={{
+                    backgroundColor: editCategoria === cat ? '#0284c7' : '#f3f4f6',
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 12,
+                    marginRight: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontWeight: '700',
+                      fontSize: 13,
+                      color: editCategoria === cat ? '#fff' : '#374151',
+                    }}
+                  >
+                    {cat}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
 
             <Text style={styles.label}>Descripción</Text>
             <TextInput

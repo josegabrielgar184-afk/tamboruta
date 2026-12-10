@@ -29,7 +29,14 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
-import type { CategoriaTienda, Usuario } from '@/types';
+import type { Usuario } from '@/types';
+import {
+  compartirEnlaceTienda,
+  estaAgotado,
+  textoPrecio,
+  textoStock,
+} from '@/lib/productos';
+import { pedirMotivoYReportar } from '@/lib/reportes';
 
 interface Producto {
   id: string;
@@ -38,9 +45,10 @@ interface Producto {
   nombre: string;
   descripcion: string;
   precio?: number | null;
-  stock: number;
+  /** null = no controla stock; 0 = Agotado */
+  stock?: number | null;
   flash: boolean;
-  categoria: CategoriaTienda;
+  categoria: string;
   imagenUrl?: string;
   createdAt: any;
 }
@@ -153,21 +161,57 @@ export default function StoreProfileScreen() {
       ) : null}
       <View style={styles.cardPrecioRow}>
         {tienePrecio(item) ? (
-          <Text style={styles.cardPrecio}>S/ {item.precio}</Text>
+          <Text style={styles.cardPrecio}>{textoPrecio(item.precio)}</Text>
         ) : (
           <Text style={styles.cardConsultar}>Consultar</Text>
         )}
-        <Text style={styles.cardStock}>Stk: {item.stock}</Text>
+        {textoStock(item.stock) ? (
+          <Text
+            style={[
+              styles.cardStock,
+              estaAgotado(item.stock) && { color: '#dc2626', fontWeight: '800' },
+            ]}
+          >
+            {textoStock(item.stock)}
+          </Text>
+        ) : null}
       </View>
 
       {uid && uid !== vendedorId && (
         <Pressable
           onPress={() => contactarTienda(item.nombre)}
-          style={[styles.btnPedirCard, !localAbierto && { backgroundColor: '#9ca3af' }]}
+          style={[
+            styles.btnPedirCard,
+            (!localAbierto || estaAgotado(item.stock)) && { backgroundColor: '#9ca3af' },
+          ]}
         >
           <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
-            {localAbierto ? 'Consultar / Pedir' : 'Local Cerrado'}
+            {estaAgotado(item.stock)
+              ? 'Agotado · Consultar'
+              : localAbierto
+                ? 'Consultar / Pedir'
+                : 'Local Cerrado'}
           </Text>
+        </Pressable>
+      )}
+
+      {uid !== vendedorId && (
+        <Pressable
+          onPress={() =>
+            pedirMotivoYReportar({
+              tipo: 'producto',
+              referenciaId: item.id,
+              acusadoUid: item.tiendaUid,
+              acusadoNombre: item.tiendaNombre,
+              resumen: item.nombre,
+              reportanteUid: uid,
+              reportanteNombre: user?.nombre,
+            })
+          }
+          hitSlop={6}
+          style={{ alignSelf: 'flex-end', marginTop: 4 }}
+        >
+          <Text style={{ fontSize: 10, color: '#9ca3af', fontWeight: '700' }}>⚑ Reportar</Text>
         </Pressable>
       )}
     </View>
@@ -256,6 +300,34 @@ export default function StoreProfileScreen() {
               <Pressable onPress={() => contactarTienda()} style={styles.btnContactar}>
                 <MessageCircle color="#fff" size={18} />
                 <Text style={styles.btnContactarTxt}>Chatear con la tienda</Text>
+              </Pressable>
+            )}
+
+            {/* Llegó por un enlace compartido sin cuenta: invitar a entrar para pedir */}
+            {!uid && (
+              <Pressable
+                onPress={() => router.push('/(auth)/login' as any)}
+                style={styles.btnContactar}
+              >
+                <MessageCircle color="#fff" size={18} />
+                <Text style={styles.btnContactarTxt}>Entrar para pedir o chatear</Text>
+              </Pressable>
+            )}
+
+            {uid && uid === vendedorId && vendedorId && (
+              <Pressable
+                onPress={() =>
+                  compartirEnlaceTienda(vendedorId, info?.nombreTienda || info?.nombre || 'Mi tienda')
+                    .then((r) => {
+                      if (r === 'copiado') {
+                        Alert.alert('Enlace copiado', 'Pégalo donde quieras para que vean tu catálogo.');
+                      }
+                    })
+                    .catch(() => Alert.alert('Error', 'No se pudo compartir el enlace.'))
+                }
+                style={[styles.btnContactar, { backgroundColor: '#059669' }]}
+              >
+                <Text style={styles.btnContactarTxt}>🔗 Compartir enlace de mi tienda</Text>
               </Pressable>
             )}
           </View>

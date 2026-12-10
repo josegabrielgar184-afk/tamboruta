@@ -17,10 +17,13 @@ export interface MotoCercana {
   longitude: number;
 }
 
-const TAMBOGRANDE_DEFAULT: Coordenada = {
-  latitude: -5.0561,
-  longitude: -80.3472,
+export const TAMBOGRANDE_DEFAULT: Coordenada = {
+  latitude: -4.9268,
+  longitude: -80.3447,
 };
+
+// Referencia estable: evita que el default `motos = []` cree un arreglo nuevo en cada render
+const MOTOS_VACIAS: MotoCercana[] = [];
 
 function esCoordValida(
   c?: { latitude?: number; longitude?: number } | null
@@ -378,9 +381,18 @@ function MapaWebBridge({
   useEffect(() => {
     if (Platform.OS !== 'web' || !onMessageData) return;
     const handler = (event: MessageEvent) => {
-      if (typeof event.data === 'string' && event.data.includes('MAP_CLICK')) {
-        onMessageData(event.data);
+      // Solo aceptar mensajes de ESTE iframe del mapa (srcdoc hereda el origen de la app)
+      const iframeWin = iframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) return;
+      if (event.origin !== window.location.origin && event.origin !== 'null') return;
+      if (typeof event.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(event.data);
+        if (parsed?.type !== 'MAP_CLICK') return;
+      } catch {
+        return;
       }
+      onMessageData(event.data);
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
@@ -437,7 +449,7 @@ export function MapaZona({
   latitude,
   longitude,
   label,
-  motos = [],
+  motos = MOTOS_VACIAS,
   motosVisibles,
 }: {
   latitude: number;
@@ -447,14 +459,15 @@ export function MapaZona({
   motosVisibles?: number;
 }) {
   const bridgeRef = useRef<{ runScript: (fnName: string, arg?: any) => void } | null>(null);
-  const [capa, setCapa] = useState<'satelite' | 'calles'>('satelite');
+  // Modo calles por defecto: consume muchos menos datos móviles que satélite
+  const [capa, setCapa] = useState<'satelite' | 'calles'>('calles');
 
   const centro = esCoordValida({ latitude, longitude })
     ? { latitude, longitude }
     : TAMBOGRANDE_DEFAULT;
 
   const html = useMemo(
-    () => buildLeafletHtml(centro.latitude, centro.longitude, false, 'satelite'),
+    () => buildLeafletHtml(centro.latitude, centro.longitude, false, 'calles'),
     []
   );
 
@@ -486,7 +499,9 @@ export function MapaZona({
       <View style={styles.radarPill}>
         <View style={styles.greenDot} />
         <Text style={styles.radarText}>
-          {label} • {cantidadMostrar} {cantidadMostrar === 1 ? 'moto activa' : 'motos activas'}
+          {cantidadMostrar > 0
+            ? `${label} • ${cantidadMostrar} ${cantidadMostrar === 1 ? 'moto activa' : 'motos activas'}`
+            : label}
         </Text>
       </View>
     </View>
@@ -553,6 +568,7 @@ export function MapaSelector({
   const handleMessageData = (raw: string) => {
     try {
       const coord = JSON.parse(raw);
+      if (coord?.type !== 'MAP_CLICK') return;
       if (typeof coord.latitude === 'number' && typeof coord.longitude === 'number') {
         const punto = { latitude: coord.latitude, longitude: coord.longitude };
         onMapPress?.(punto);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -46,6 +46,18 @@ import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
 import type { Usuario } from '@/types';
+import * as Haptics from 'expo-haptics';
+import { useSoundAlerta } from '@/hooks/useSoundAlerta';
+import { scheduleNotification } from '@/lib/notificaciones';
+import {
+  CATEGORIAS_PRODUCTO,
+  CATEGORIA_POR_DEFECTO,
+  compartirEnlaceTienda,
+  normalizarCategoria,
+  publicarProducto,
+  textoPrecio,
+  textoStock,
+} from '@/lib/productos';
 
 interface Reserva {
   id: string;
@@ -60,7 +72,7 @@ interface Reserva {
   cantidad: number;
   nota: string;
   motivoRechazo?: string;
-  estado: 'pendiente' | 'confirmada' | 'rechazada';
+  estado: 'pendiente' | 'confirmada' | 'rechazada' | 'entregada' | 'cancelada';
   createdAt: any;
 }
 
@@ -71,21 +83,14 @@ interface MiProducto {
   nombre: string;
   descripcion: string;
   precio?: number | null;
-  stock: number;
+  /** null = no controla stock; 0 = Agotado */
+  stock?: number | null;
   flash: boolean;
   categoria: string;
   imagenUrl?: string;
   activo: boolean;
   createdAt: any;
 }
-
-const CATEGORIAS: string[] = [
-  'Pollerías',
-  'Bodegas',
-  'Ferreterías',
-  'Carnicerías',
-  'Farmacias',
-];
 
 const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -171,7 +176,10 @@ export default function ReservasScreen() {
   const [pPrecio, setPPrecio] = useState('');
   const [pStock, setPStock] = useState('10');
   const [pFotoUri, setPFotoUri] = useState<string | null>(null);
-  const [pCategoria, setPCategoria] = useState<string>('Bodegas');
+  const [pCategoria, setPCategoria] = useState<string>(CATEGORIA_POR_DEFECTO);
+  const { reproducir } = useSoundAlerta();
+  // null = aún no llegó la primera carga real (no avisar pedidos que ya existían)
+  const pendientesConocidosRef = useRef<Set<string> | null>(null);
   const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
@@ -195,13 +203,42 @@ export default function ReservasScreen() {
         const lista: Reserva[] = [];
         snap.forEach((d) => lista.push({ id: d.id, ...(d.data() as any) }));
         lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+
+        // Aviso con sonido/vibración cuando entra un pedido NUEVO (no en la primera carga)
+        const pendientesIds = new Set(
+          lista.filter((r) => r.estado === 'pendiente').map((r) => r.id)
+        );
+        const conocidos = pendientesConocidosRef.current;
+        if (!snap.metadata.fromCache) {
+          if (conocidos) {
+            const nuevos = lista.filter(
+              (r) => r.estado === 'pendiente' && !conocidos.has(r.id)
+            );
+            if (nuevos.length > 0) {
+              reproducir('solicitud');
+              if (Platform.OS !== 'web') {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+                  () => {}
+                );
+              }
+              scheduleNotification(
+                '🛒 Nuevo pedido',
+                `${nuevos[0].clienteNombre || 'Un cliente'} pidió ${nuevos[0].cantidad}x ${
+                  nuevos[0].productoNombre
+                }`
+              );
+            }
+          }
+          pendientesConocidosRef.current = pendientesIds;
+        }
+
         setReservas(lista);
         setLoading(false);
       },
       () => setLoading(false)
     );
     return () => unsub();
-  }, [uid]);
+  }, [uid, reproducir]);
 
   useEffect(() => {
     if (!uid) return;
@@ -240,7 +277,7 @@ export default function ReservasScreen() {
 
   const notificarClienteEstadoPedido = async (
     r: Reserva,
-    nuevoEstado: 'confirmada' | 'rechazada'
+    nuevoEstado: 'confirmada' | 'rechazada' | 'entregada'
   ) => {
     if (!uid || !r.clienteUid) return;
     try {
@@ -268,9 +305,11 @@ export default function ReservasScreen() {
       }
 
       const textoAviso =
-        nuevoEstado === 'confirmada'
-          ? `✅ Pedido confirmado: ${r.cantidad}x ${r.productoNombre} en ${nombreNegocio}. Revisa el chat para coordinar recojo o entrega.`
-          : `❌ Pedido rechazado: ${r.cantidad}x ${r.productoNombre} no pudo atenderse en ${nombreNegocio}. Escríbenos por aquí si deseas consultar otra opción.`;
+        nuevoEstado === 'entregada'
+          ? `📦 Pedido entregado: ${r.cantidad}x ${r.productoNombre} de ${nombreNegocio}. ¡Gracias por tu compra!`
+          : nuevoEstado === 'confirmada'
+            ? `✅ Pedido confirmado: ${r.cantidad}x ${r.productoNombre} en ${nombreNegocio}. Revisa el chat para coordinar recojo o entrega.`
+            : `❌ Pedido rechazado: ${r.cantidad}x ${r.productoNombre} no pudo atenderse en ${nombreNegocio}. Escríbenos por aquí si deseas consultar otra opción.`;
 
       await addDoc(collection(db, 'chats_tienda', chatId, 'mensajes'), {
         senderUid: uid,
@@ -283,7 +322,10 @@ export default function ReservasScreen() {
     } catch {}
   };
 
-  const cambiarEstadoReserva = async (r: Reserva, nuevoEstado: 'confirmada' | 'rechazada') => {
+  const cambiarEstadoReserva = async (
+    r: Reserva,
+    nuevoEstado: 'confirmada' | 'rechazada' | 'entregada'
+  ) => {
     try {
       await updateDoc(doc(db, 'reservas', r.id), {
         estado: nuevoEstado,
@@ -291,10 +333,16 @@ export default function ReservasScreen() {
       });
       await notificarClienteEstadoPedido(r, nuevoEstado);
       mostrarAlerta(
-        nuevoEstado === 'confirmada' ? 'Pedido Confirmado' : 'Pedido Rechazado',
-        nuevoEstado === 'confirmada'
-          ? 'Confirmaste el pedido y se envió aviso al chat del cliente.'
-          : 'Rechazaste el pedido y se envió aviso al chat del cliente.'
+        nuevoEstado === 'entregada'
+          ? 'Pedido Entregado'
+          : nuevoEstado === 'confirmada'
+            ? 'Pedido Confirmado'
+            : 'Pedido Rechazado',
+        nuevoEstado === 'entregada'
+          ? 'Marcaste el pedido como entregado y se avisó al cliente por el chat.'
+          : nuevoEstado === 'confirmada'
+            ? 'Confirmaste el pedido y se envió aviso al chat del cliente.'
+            : 'Rechazaste el pedido y se envió aviso al chat del cliente.'
       );
     } catch (e: any) {
       mostrarAlerta('Error', e?.message ?? 'No se pudo actualizar el pedido.');
@@ -361,19 +409,14 @@ export default function ReservasScreen() {
         );
       }
 
-      await addDoc(collection(db, 'productos'), {
-        tiendaUid: uid,
-        tiendaNombre: nombreNegocio,
-        tiendaPlan: planActual,
-        nombre: pNombre.trim(),
-        descripcion: pDesc.trim(),
-        precio: pPrecio.trim() ? Number(pPrecio) : null,
-        stock: Number(pStock) || 1,
-        flash: false,
+      // Función única compartida con Tienda (lib/productos.ts): acepta "3,50" y stock 0
+      await publicarProducto(uid, perfil ?? { nombreTienda: nombreNegocio }, {
+        nombre: pNombre,
+        descripcion: pDesc,
+        precioTexto: pPrecio,
+        stockTexto: pStock,
         categoria: pCategoria,
         imagenUrl: finalImageUrl,
-        activo: true,
-        createdAt: serverTimestamp(),
       });
 
       mostrarAlerta('Éxito', 'Producto publicado en tu catálogo.');
@@ -447,6 +490,31 @@ export default function ReservasScreen() {
             <Text style={{ fontSize: 12, color: '#6b7280' }}>{nombreNegocio}</Text>
           </View>
         </View>
+
+        {uid ? (
+          <Pressable
+            onPress={() =>
+              compartirEnlaceTienda(uid, nombreNegocio)
+                .then((r) => {
+                  if (r === 'copiado') {
+                    mostrarAlerta('Enlace copiado', 'Pégalo donde quieras para que vean tu catálogo.');
+                  }
+                })
+                .catch(() => mostrarAlerta('Error', 'No se pudo compartir el enlace.'))
+            }
+            style={{
+              backgroundColor: '#059669',
+              paddingVertical: 10,
+              borderRadius: 12,
+              alignItems: 'center',
+              marginBottom: 12,
+            }}
+          >
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+              🔗 Compartir enlace de mi tienda
+            </Text>
+          </Pressable>
+        ) : null}
 
         <View
           style={{
@@ -638,6 +706,16 @@ export default function ReservasScreen() {
                         Rechazado
                       </Text>
                     )}
+                    {item.estado === 'entregada' && (
+                      <Text style={{ color: '#059669', fontSize: 11, fontWeight: '800', marginTop: 2 }}>
+                        📦 Entregado
+                      </Text>
+                    )}
+                    {item.estado === 'cancelada' && (
+                      <Text style={{ color: '#dc2626', fontSize: 11, fontWeight: '700', marginTop: 2 }}>
+                        Cancelado por el cliente
+                      </Text>
+                    )}
                   </View>
                 </View>
 
@@ -706,6 +784,23 @@ export default function ReservasScreen() {
                         </Text>
                       </Pressable>
                     </>
+                  )}
+
+                  {item.estado === 'confirmada' && (
+                    <Pressable
+                      onPress={() => cambiarEstadoReserva(item, 'entregada')}
+                      style={{
+                        flex: 2,
+                        backgroundColor: '#059669',
+                        paddingVertical: 11,
+                        borderRadius: 12,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                        📦 Marcar entregado
+                      </Text>
+                    </Pressable>
                   )}
 
                   <Pressable
@@ -836,10 +931,11 @@ export default function ReservasScreen() {
                   )}
                 </View>
                 <Text style={{ color: '#6b7280', fontSize: 12 }}>
-                  {item.categoria} · Stock: {item.stock}
+                  {normalizarCategoria(item.categoria)}
+                  {textoStock(item.stock) ? ` · ${textoStock(item.stock)}` : ''}
                 </Text>
                 <Text style={{ fontSize: 18, fontWeight: '800', color: '#059669', marginTop: 4 }}>
-                  {item.precio && item.precio > 0 ? `S/ ${item.precio}` : 'Consultar'}
+                  {textoPrecio(item.precio)}
                 </Text>
               </View>
               <Pressable
@@ -966,17 +1062,17 @@ export default function ReservasScreen() {
                 <TextInput
                   value={pPrecio}
                   onChangeText={setPPrecio}
-                  placeholder="Ej: 24"
-                  keyboardType="numeric"
+                  placeholder="Ej: 3,50"
+                  keyboardType="decimal-pad"
                   style={styles.input}
                 />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.label}>Stock</Text>
+                <Text style={styles.label}>Stock (0 = Agotado)</Text>
                 <TextInput
                   value={pStock}
                   onChangeText={setPStock}
-                  placeholder="10"
+                  placeholder="Vacío = no controlo"
                   keyboardType="numeric"
                   style={styles.input}
                 />
@@ -985,7 +1081,7 @@ export default function ReservasScreen() {
 
             <Text style={styles.label}>Categoría</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
-              {CATEGORIAS.map((cat) => (
+              {CATEGORIAS_PRODUCTO.map((cat) => (
                 <Pressable
                   key={cat}
                   onPress={() => setPCategoria(cat)}

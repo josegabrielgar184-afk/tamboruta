@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
+import * as Haptics from 'expo-haptics';
 import {
   View,
   Text,
@@ -36,7 +37,7 @@ import {
   Navigation,
   Tag,
   Clock,
-  Gavel,
+  Bike,
   X,
   Car,
   Star,
@@ -56,18 +57,12 @@ import {
 } from 'lucide-react-native';
 import { db, auth } from '@/lib/firebase';
 import { obtenerDisponibilidadParadero } from '@/lib/metricas';
-import { MapaZona, MapaSelector, MotoCercana } from '@/components/MapaZona';
+import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/components/MapaZona';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
 
 import type { Solicitud, Coordenada } from '@/types';
-
-let VideoComponent: any = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  VideoComponent = require('expo-av').Video;
-} catch {}
 
 interface ContraOferta {
   id: string;
@@ -75,6 +70,7 @@ interface ContraOferta {
   choferUid: string;
   choferNombre: string;
   choferPlan?: string;
+  choferPlaca?: string;
   precio: number;
   calificacion: number;
   createdAt?: any;
@@ -84,8 +80,8 @@ const TIEMPO_EXPIRACION_SOLICITUD_MS = 12 * 60 * 1000;
 const expiradasProcesadas = new Set<string>();
 
 const ZONA_DEFAULT = {
-  latitude: -4.9268,
-  longitude: -80.3435,
+  latitude: TAMBOGRANDE_DEFAULT.latitude,
+  longitude: TAMBOGRANDE_DEFAULT.longitude,
   latitudeDelta: 0.025,
   longitudeDelta: 0.025,
 };
@@ -116,15 +112,15 @@ const GUIA_CONTENIDO = {
   pasajeros: [
     {
       titulo: '1. Pide mototaxi con GPS exacto',
-      desc: 'Toca "Nueva solicitud de ruta", activa tu GPS con un botón, elige tu destino en Tambogrande o los caseríos y propón tu tarifa.',
+      desc: 'Toca "Pedir mototaxi", activa tu GPS con un botón, elige tu destino en Tambogrande o los caseríos y propón tu tarifa.',
     },
     {
-      titulo: '2. Cupo Compartido o Carrera Expresa',
-      desc: 'Elige "Cupo Compartido" si vas en ruta troncal (CP3 - Hualtaco - CP2 - Tambogrande) para pagar tarifa económica, o "Expreso" para ir directo sin esperar.',
+      titulo: '2. Viaje compartido o Viaje solo',
+      desc: 'Elige "Viaje compartido (más barato)" si vas en ruta troncal (CP3 - Hualtaco - CP2 - Tambogrande) para pagar tarifa económica, o "Viaje solo (más rápido)" para ir directo sin esperar.',
     },
     {
-      titulo: '3. Modo Mandado y Tienda Local',
-      desc: 'Activa "Modo Mandado" para encargos sin viajar. En la pestaña Tienda puedes pedir comida o abarrotes con tu DNI y ver qué locales están abiertos.',
+      titulo: '3. Encargos y Tienda Local',
+      desc: 'Activa "Encargo" para pedir cosas sin viajar. En la pestaña Tienda puedes pedir comida o abarrotes con tu DNI y ver qué locales están abiertos.',
     },
   ],
   choferes: [
@@ -257,7 +253,7 @@ async function geocodificarTextoDestino(textoDestino: string): Promise<Coordenad
     limpio.includes('tambogrande central') ||
     limpio.includes('plaza de tambogrande')
   ) {
-    return { latitude: -4.9268, longitude: -80.3435 };
+    return { latitude: TAMBOGRANDE_DEFAULT.latitude, longitude: TAMBOGRANDE_DEFAULT.longitude };
   }
 
   for (const d of DESTINOS_FRECUENTES) {
@@ -286,6 +282,14 @@ async function geocodificarTextoDestino(textoDestino: string): Promise<Coordenad
   } catch {}
 
   return null;
+}
+
+function mensajeErrorAceptacion(e: any): string {
+  const code = String(e?.code || '');
+  if (code.includes('unavailable') || code.includes('deadline-exceeded')) {
+    return 'Sin conexión estable. Revisa tu señal: si la carrera llegó a confirmarse, se abrirá sola.';
+  }
+  return e?.message ?? 'No se pudo procesar.';
 }
 
 function getCreacionSolicitudMs(item: Solicitud): number {
@@ -323,8 +327,8 @@ export default function RutasScreen() {
   );
   const [mostrarMapaRadar, setMostrarMapaRadar] = useState(true);
   const [centroRadar, setCentroRadar] = useState<Coordenada>({
-    latitude: -4.9268,
-    longitude: -80.3435,
+    latitude: TAMBOGRANDE_DEFAULT.latitude,
+    longitude: TAMBOGRANDE_DEFAULT.longitude,
   });
   const [etiquetaRadar, setEtiquetaRadar] = useState<string>('');
   const [ubicandoRadar, setUbicandoRadar] = useState(false);
@@ -346,6 +350,22 @@ export default function RutasScreen() {
   const [modalMapaDestino, setModalMapaDestino] = useState(false);
   const [modalOfertas, setModalOfertas] = useState<Solicitud | null>(null);
   const [ofertas, setOfertas] = useState<ContraOferta[]>([]);
+  // Ofertas de choferes por pedido propio (en tiempo real, sin abrir el modal)
+  const [conteoOfertas, setConteoOfertas] = useState<Record<string, number>>({});
+  const [ofertasVistas, setOfertasVistas] = useState<Record<string, number>>({});
+  const conteoOfertasPrevRef = useRef<Record<string, number> | null>(null);
+  const filtroInicialAplicadoRef = useRef(false);
+
+  // Máximo una ventana emergente al abrir: bienvenida -> encuesta -> video
+  const [ventanaInicial, setVentanaInicial] = useState<
+    'bienvenida' | 'encuesta' | 'video' | 'ninguna' | null
+  >(null);
+  const [fuentesVentanas, setFuentesVentanas] = useState({
+    bienvenida: false,
+    encuesta: false,
+    video: false,
+  });
+  const montajeMsRef = useRef(Date.now());
   const [modalContraofertar, setModalContraofertar] = useState<Solicitud | null>(null);
   const [precioContraoferta, setPrecioContraoferta] = useState('');
 
@@ -444,6 +464,14 @@ export default function RutasScreen() {
   const metaDiaria = 50;
   const progresoMeta = Math.min(100, Math.round((gananciaHoy / metaDiaria) * 100));
 
+  // Pasajeros y tiendas ven primero "Mis pedidos"; los choferes mantienen la lista pública
+  useEffect(() => {
+    if (filtroInicialAplicadoRef.current) return;
+    if (!uid || !rolActual) return;
+    filtroInicialAplicadoRef.current = true;
+    if (!esChofer) setFiltroLista('mias');
+  }, [uid, rolActual, esChofer]);
+
   const actualizarCuposChofer = async (nuevosCupos: number) => {
     setCuposLibresChofer(nuevosCupos);
     if (!uid) return;
@@ -534,50 +562,103 @@ export default function RutasScreen() {
   }, []);
 
   useEffect(() => {
-    AsyncStorage.getItem('tamboruta_onboarding_visto').then((visto) => {
-      if (!visto) setModalBienvenida(true);
-    });
+    const marcarFuente = (fuente: 'bienvenida' | 'encuesta' | 'video') =>
+      setFuentesVentanas((prev) => (prev[fuente] ? prev : { ...prev, [fuente]: true }));
 
-    const unsubVideo = onSnapshot(doc(db, 'configuracion', 'video_promo'), (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data() as any;
-      if (data.activo && data.videoUrl) {
-        const clave = `video_no_mostrar_${data.videoUrl.slice(-24)}`;
-        AsyncStorage.getItem(clave).then((oculto) => {
-          if (!oculto) {
-            setVideoPromo({ videoUrl: data.videoUrl, clave });
-            setModalVideoPromo(true);
-          }
-        });
-      }
-    });
+    AsyncStorage.getItem('tamboruta_onboarding_visto')
+      .then((visto) => {
+        if (!visto) setModalBienvenida(true);
+      })
+      .finally(() => marcarFuente('bienvenida'));
+
+    const unsubVideo = onSnapshot(
+      doc(db, 'configuracion', 'video_promo'),
+      (snap) => {
+        if (!snap.exists()) {
+          marcarFuente('video');
+          return;
+        }
+        const data = snap.data() as any;
+        if (data.activo && data.videoUrl) {
+          const clave = `video_no_mostrar_${data.videoUrl.slice(-24)}`;
+          AsyncStorage.getItem(clave)
+            .then((oculto) => {
+              if (!oculto) {
+                setVideoPromo({ videoUrl: data.videoUrl, clave });
+                setModalVideoPromo(true);
+              }
+            })
+            .finally(() => marcarFuente('video'));
+        } else {
+          marcarFuente('video');
+        }
+      },
+      () => marcarFuente('video')
+    );
 
     const qEnc = query(collection(db, 'encuestas'), where('activa', '==', true));
-    const unsubEnc = onSnapshot(qEnc, (snapshot) => {
-      if (!snapshot.empty) {
+    const unsubEnc = onSnapshot(
+      qEnc,
+      (snapshot) => {
+        if (snapshot.empty) {
+          marcarFuente('encuesta');
+          return;
+        }
         const enc = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as any;
         const yaParticipo =
           uid &&
           ((enc.tipo === 'abierta' && enc.respuestas && enc.respuestas[uid]) ||
             (enc.tipo !== 'abierta' && enc.votos && enc.votos[uid]));
-        if (yaParticipo) return;
+        if (yaParticipo) {
+          marcarFuente('encuesta');
+          return;
+        }
 
-        AsyncStorage.getItem(`encuesta_no_mostrar_${enc.id}`).then((oculto) => {
-          if (!oculto) {
-            setEncuesta(enc);
-            setOpcionEncuestaSel(null);
-            setRespuestaEncuestaAbierta('');
-            setModalEncuesta(true);
-          }
-        });
-      }
-    });
+        AsyncStorage.getItem(`encuesta_no_mostrar_${enc.id}`)
+          .then((oculto) => {
+            if (!oculto) {
+              setEncuesta(enc);
+              setOpcionEncuestaSel(null);
+              setRespuestaEncuestaAbierta('');
+              setModalEncuesta(true);
+            }
+          })
+          .finally(() => marcarFuente('encuesta'));
+      },
+      () => marcarFuente('encuesta')
+    );
 
     return () => {
       unsubVideo();
       unsubEnc();
     };
   }, [uid]);
+
+  // Elige UNA sola ventana al abrir, cuando ya respondieron las 3 fuentes (o tras 4 s)
+  useEffect(() => {
+    if (ventanaInicial !== null) return;
+    const decidir = () => {
+      if (modalBienvenida) setVentanaInicial('bienvenida');
+      else if (modalEncuesta && encuesta) setVentanaInicial('encuesta');
+      else if (modalVideoPromo && videoPromo) setVentanaInicial('video');
+      else setVentanaInicial('ninguna');
+    };
+    if (fuentesVentanas.bienvenida && fuentesVentanas.encuesta && fuentesVentanas.video) {
+      decidir();
+      return;
+    }
+    const restante = Math.max(0, 4000 - (Date.now() - montajeMsRef.current));
+    const t = setTimeout(decidir, restante);
+    return () => clearTimeout(t);
+  }, [
+    ventanaInicial,
+    fuentesVentanas,
+    modalBienvenida,
+    modalEncuesta,
+    encuesta,
+    modalVideoPromo,
+    videoPromo,
+  ]);
 
   const enviarVotoEncuesta = async () => {
     if (!encuesta) return;
@@ -879,13 +960,60 @@ export default function RutasScreen() {
         return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
       });
       setOfertas(lista);
-      if (lista.length > 0) {
-        reproducir('oferta');
-        scheduleNotification('Nueva Oferta', 'Un chofer respondió a tu solicitud.');
-      }
+      // El sonido/vibración ahora lo emite el listener global de ofertas (evita duplicados)
     });
     return unsub;
-  }, [modalOfertas, reproducir]);
+  }, [modalOfertas]);
+
+  const idsMisPedidos = uid
+    ? solicitudesRaw
+        .filter((x) => x.clienteUid === uid)
+        .map((x) => x.id)
+        .sort()
+        .slice(0, 30)
+    : [];
+  const claveMisPedidos = idsMisPedidos.join(',');
+
+  useEffect(() => {
+    if (esChofer || !claveMisPedidos) {
+      setConteoOfertas({});
+      return;
+    }
+    const ids = claveMisPedidos.split(',');
+    const q = query(collection(db, 'contraofertas'), where('solicitudId', 'in', ids));
+    const unsub = onSnapshot(q, (snap) => {
+      const conteo: Record<string, number> = {};
+      snap.forEach((d) => {
+        const solId = (d.data() as any).solicitudId as string;
+        if (solId) conteo[solId] = (conteo[solId] ?? 0) + 1;
+      });
+      const prev = conteoOfertasPrevRef.current;
+      const hayNueva =
+        prev !== null &&
+        !snap.metadata.fromCache &&
+        Object.keys(conteo).some((id) => conteo[id] > (prev[id] ?? 0));
+      conteoOfertasPrevRef.current = conteo;
+      setConteoOfertas(conteo);
+
+      if (hayNueva) {
+        reproducir('oferta');
+        if (Platform.OS !== 'web') {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        }
+        scheduleNotification('Nueva oferta', 'Un chofer te ofreció precio para tu pedido.');
+      }
+    });
+    return () => unsub();
+  }, [claveMisPedidos, esChofer, reproducir]);
+
+  // Al abrir "Ofertas de choferes" de un pedido, sus ofertas cuentan como vistas
+  useEffect(() => {
+    if (!modalOfertas) return;
+    const total = conteoOfertas[modalOfertas.id] ?? 0;
+    setOfertasVistas((prev) =>
+      prev[modalOfertas.id] === total ? prev : { ...prev, [modalOfertas.id]: total }
+    );
+  }, [modalOfertas, conteoOfertas]);
 
   useEffect(() => {
     if (!uid) return;
@@ -1116,8 +1244,14 @@ export default function RutasScreen() {
       choferUid: uid,
       choferNombre: perfil?.nombre || storeUser?.nombre || 'Chofer',
       choferPlan: planChofer,
+      choferPlaca: perfil?.placa || storeUser?.placa || '',
       precio: monto,
-      calificacion: Number(perfil?.calificacion || 5.0),
+      calificacion: Number(
+        perfil?.calificacion_promedio ??
+          storeUser?.calificacion_promedio ??
+          perfil?.calificacion ??
+          5.0
+      ),
       createdAt: serverTimestamp(),
     })
       .then(() => {
@@ -1147,60 +1281,55 @@ export default function RutasScreen() {
     const pinSeguridad = String(Math.floor(1000 + Math.random() * 9000));
 
     try {
-      const chatId = await Promise.race([
-        runTransaction(db, async (tx) => {
-          const solRef = doc(db, 'solicitudes', sol.id);
-          const solSnap = await tx.get(solRef);
-          if (!solSnap.exists()) throw new Error('La solicitud ya no existe.');
-          if (solSnap.data().estado !== 'abierta')
-            throw new Error('Otro chofer ya tomó esta carrera.');
+      const chatId = await runTransaction(db, async (tx) => {
+        const solRef = doc(db, 'solicitudes', sol.id);
+        const solSnap = await tx.get(solRef);
+        if (!solSnap.exists()) throw new Error('La solicitud ya no existe.');
+        if (solSnap.data().estado !== 'abierta')
+          throw new Error('Otro chofer ya tomó esta carrera.');
 
-          tx.update(solRef, {
-            estado: 'aceptada',
-            choferUid: uid,
-            choferNombre: nombreChofer,
-            precioAcordado: montoFinal,
-            pinSeguridad,
-          });
+        tx.update(solRef, {
+          estado: 'aceptada',
+          choferUid: uid,
+          choferNombre: nombreChofer,
+          precioAcordado: montoFinal,
+          pinSeguridad,
+        });
 
-          const chatRef = doc(collection(db, 'chats'));
-          tx.set(chatRef, {
-            solicitudId: sol.id,
-            clienteUid: sol.clienteUid,
-            choferUid: uid,
-            clienteNombre: sol.clienteNombre,
-            choferNombre: nombreChofer,
-            choferPlaca: placaChofer,
-            choferModelo: perfil?.vehiculoModelo || 'Mototaxi',
-            choferColor: perfil?.vehiculoColor || '',
-            origen: sol.caserio || 'Origen',
-            destino: sol.destino,
-            referencia: s.referencia || '',
-            precio: montoFinal,
-            precioAcordado: montoFinal,
-            pinSeguridad,
-            clienteRecogido: false,
-            estado: 'en_curso',
-            createdAt: serverTimestamp(),
-            origenLat: s.origenLat ?? s.origenCoords?.latitude ?? null,
-            origenLng: s.origenLng ?? s.origenCoords?.longitude ?? null,
-            destinoLat: s.destinoLat ?? s.destinoCoords?.latitude ?? null,
-            destinoLng: s.destinoLng ?? s.destinoCoords?.longitude ?? null,
-          });
+        const chatRef = doc(collection(db, 'chats'));
+        tx.set(chatRef, {
+          solicitudId: sol.id,
+          clienteUid: sol.clienteUid,
+          choferUid: uid,
+          clienteNombre: sol.clienteNombre,
+          choferNombre: nombreChofer,
+          choferPlaca: placaChofer,
+          choferModelo: perfil?.vehiculoModelo || 'Mototaxi',
+          choferColor: perfil?.vehiculoColor || '',
+          origen: sol.caserio || 'Origen',
+          destino: sol.destino,
+          referencia: s.referencia || '',
+          precio: montoFinal,
+          precioAcordado: montoFinal,
+          pinSeguridad,
+          clienteRecogido: false,
+          estado: 'en_curso',
+          createdAt: serverTimestamp(),
+          origenLat: s.origenLat ?? s.origenCoords?.latitude ?? null,
+          origenLng: s.origenLng ?? s.origenCoords?.longitude ?? null,
+          destinoLat: s.destinoLat ?? s.destinoCoords?.latitude ?? null,
+          destinoLng: s.destinoLng ?? s.destinoCoords?.longitude ?? null,
+        });
 
-          const msgRef = doc(collection(chatRef, 'mensajes'));
-          tx.set(msgRef, {
-            tipo: 'sistema',
-            texto: `🛡️ Carrera comprometida · Placa ${placaChofer}. Solo esta unidad puede realizar el servicio.`,
-            createdAt: serverTimestamp(),
-          });
+        const msgRef = doc(collection(chatRef, 'mensajes'));
+        tx.set(msgRef, {
+          tipo: 'sistema',
+          texto: `🛡️ Carrera comprometida · Placa ${placaChofer}. Solo esta unidad puede realizar el servicio.`,
+          createdAt: serverTimestamp(),
+        });
 
-          return chatRef.id;
-        }),
-        new Promise<string>((_, reject) =>
-          setTimeout(() => reject(new Error('timeout')), 5000)
-        ),
-      ]);
+        return chatRef.id;
+      });
 
       await AsyncStorage.setItem(`chat_auto_abierto_${chatId}`, '1');
 
@@ -1219,7 +1348,7 @@ export default function RutasScreen() {
 
       router.push(`/viaje/${chatId}` as any);
     } catch (e: any) {
-      mostrarAlerta('Aviso', e?.message ?? 'No se pudo procesar.');
+      mostrarAlerta('Aviso', mensajeErrorAceptacion(e));
     } finally {
       setAceptandoId(null);
     }
@@ -1230,61 +1359,56 @@ export default function RutasScreen() {
     setTimeoutActivo(true);
     const s = sol as any;
     const pinSeguridad = String(Math.floor(1000 + Math.random() * 9000));
-    const placaOferta = (oferta as any)?.choferPlaca || 'Verificada';
+    const placaOferta = oferta.choferPlaca || 'Verificada';
 
     try {
-      const resultado = await Promise.race([
-        runTransaction(db, async (tx) => {
-          const solRef = doc(db, 'solicitudes', sol.id);
-          const solSnap = await tx.get(solRef);
-          if (!solSnap.exists()) throw new Error('La solicitud ya no existe.');
-          if (solSnap.data().estado !== 'abierta')
-            throw new Error('La solicitud ya fue aceptada.');
+      const resultado = await runTransaction(db, async (tx) => {
+        const solRef = doc(db, 'solicitudes', sol.id);
+        const solSnap = await tx.get(solRef);
+        if (!solSnap.exists()) throw new Error('La solicitud ya no existe.');
+        if (solSnap.data().estado !== 'abierta')
+          throw new Error('La solicitud ya fue aceptada.');
 
-          tx.update(solRef, {
-            estado: 'aceptada',
-            choferUid: oferta.choferUid,
-            choferNombre: oferta.choferNombre,
-            precioAcordado: oferta.precio,
-            pinSeguridad,
-          });
+        tx.update(solRef, {
+          estado: 'aceptada',
+          choferUid: oferta.choferUid,
+          choferNombre: oferta.choferNombre,
+          precioAcordado: oferta.precio,
+          pinSeguridad,
+        });
 
-          const chatRef = doc(collection(db, 'chats'));
-          tx.set(chatRef, {
-            solicitudId: sol.id,
-            clienteUid: sol.clienteUid,
-            choferUid: oferta.choferUid,
-            clienteNombre: sol.clienteNombre,
-            choferNombre: oferta.choferNombre,
-            choferPlaca: placaOferta,
-            origen: sol.caserio || 'Origen',
-            destino: sol.destino,
-            referencia: s.referencia || '',
-            precio: oferta.precio,
-            precioAcordado: oferta.precio,
-            pinSeguridad,
-            clienteRecogido: false,
-            estado: 'en_curso',
-            createdAt: serverTimestamp(),
-            origenLat: s.origenLat ?? s.origenCoords?.latitude ?? null,
-            origenLng: s.origenLng ?? s.origenCoords?.longitude ?? null,
-            destinoLat: s.destinoLat ?? s.destinoCoords?.latitude ?? null,
-            destinoLng: s.destinoLng ?? s.destinoCoords?.longitude ?? null,
-          });
+        const chatRef = doc(collection(db, 'chats'));
+        tx.set(chatRef, {
+          solicitudId: sol.id,
+          clienteUid: sol.clienteUid,
+          choferUid: oferta.choferUid,
+          clienteNombre: sol.clienteNombre,
+          choferNombre: oferta.choferNombre,
+          choferPlaca: placaOferta,
+          origen: sol.caserio || 'Origen',
+          destino: sol.destino,
+          referencia: s.referencia || '',
+          precio: oferta.precio,
+          precioAcordado: oferta.precio,
+          pinSeguridad,
+          clienteRecogido: false,
+          estado: 'en_curso',
+          createdAt: serverTimestamp(),
+          origenLat: s.origenLat ?? s.origenCoords?.latitude ?? null,
+          origenLng: s.origenLng ?? s.origenCoords?.longitude ?? null,
+          destinoLat: s.destinoLat ?? s.destinoCoords?.latitude ?? null,
+          destinoLng: s.destinoLng ?? s.destinoCoords?.longitude ?? null,
+        });
 
-          const msgRef = doc(collection(chatRef, 'mensajes'));
-          tx.set(msgRef, {
-            tipo: 'sistema',
-            texto: `🛡️ Carrera comprometida · Placa ${placaOferta}. Solo esta unidad puede realizar el servicio.`,
-            createdAt: serverTimestamp(),
-          });
+        const msgRef = doc(collection(chatRef, 'mensajes'));
+        tx.set(msgRef, {
+          tipo: 'sistema',
+          texto: `🛡️ Carrera comprometida · Placa ${placaOferta}. Solo esta unidad puede realizar el servicio.`,
+          createdAt: serverTimestamp(),
+        });
 
-          return chatRef.id;
-        }),
-        new Promise<string>((_, reject) =>
-          setTimeout(() => reject(new Error('timeout')), 5000)
-        ),
-      ]);
+        return chatRef.id;
+      });
 
       await AsyncStorage.setItem(`chat_auto_abierto_${resultado}`, '1');
 
@@ -1304,7 +1428,7 @@ export default function RutasScreen() {
       setModalOfertas(null);
       router.push(`/viaje/${resultado}` as any);
     } catch (e: any) {
-      mostrarAlerta('Aviso', e?.message ?? 'No se pudo procesar.');
+      mostrarAlerta('Aviso', mensajeErrorAceptacion(e));
     } finally {
       setTimeoutActivo(false);
     }
@@ -1363,10 +1487,6 @@ export default function RutasScreen() {
         >
           <Text style={{ fontSize: 12, fontWeight: '800', color: '#065f46' }}>
             🛵 {disponibilidadCP3.estadoTexto}
-          </Text>
-          <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
-            👀 {disponibilidadCP3.usuariosEnLinea}{' '}
-            {disponibilidadCP3.usuariosEnLinea === 1 ? 'persona viendo' : 'personas viendo'}
           </Text>
         </View>
       )}
@@ -1574,9 +1694,9 @@ export default function RutasScreen() {
               elevation: 2,
             }}
           >
-            <Gavel color="#fff" size={19} />
+            <Bike color="#fff" size={19} />
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 15 }}>
-              Nueva solicitud de ruta
+              Pedir mototaxi
             </Text>
           </Pressable>
         </View>
@@ -1616,7 +1736,7 @@ export default function RutasScreen() {
             style={[styles.filterChip, filtroLista === 'mandados' && styles.filterChipActivo]}
           >
             <Text style={[styles.filterText, filtroLista === 'mandados' && styles.filterTextActivo]}>
-              📦 Mandados
+              📦 Encargos
             </Text>
           </Pressable>
           {!esChofer && Boolean(uid) && (
@@ -1625,7 +1745,7 @@ export default function RutasScreen() {
               style={[styles.filterChip, filtroLista === 'mias' && styles.filterChipActivo]}
             >
               <Text style={[styles.filterText, filtroLista === 'mias' && styles.filterTextActivo]}>
-                Mis rutas
+                Mis pedidos
               </Text>
             </Pressable>
           )}
@@ -1657,7 +1777,9 @@ export default function RutasScreen() {
           ) : (
             <View style={{ alignItems: 'center', marginTop: 30 }}>
               <Text style={{ color: '#9ca3af', fontSize: 14 }}>
-                No hay solicitudes abiertas ahora.
+                {filtroLista === 'mias'
+                  ? 'Aún no tienes pedidos. Toca "Pedir mototaxi" para empezar.'
+                  : 'No hay solicitudes abiertas ahora.'}
               </Text>
             </View>
           )
@@ -1694,7 +1816,7 @@ export default function RutasScreen() {
                       style={{ fontWeight: '800', color: '#111827', fontSize: 14 }}
                       numberOfLines={1}
                     >
-                      {etiquetaSolicitante} {s.esMandado ? '· 📦 Mandado' : ''}
+                      {etiquetaSolicitante} {s.esMandado ? '· 📦 Encargo' : ''}
                     </Text>
                     <Text
                       style={{ color: '#059669', fontSize: 12, fontWeight: '700' }}
@@ -1712,8 +1834,8 @@ export default function RutasScreen() {
                         }}
                       >
                         {esCompartido
-                          ? `👥 Cupo compartido (${numCupos} asiento${numCupos > 1 ? 's' : ''})`
-                          : `🛵 Carrera Expresa (${numCupos} pasajero${numCupos > 1 ? 's' : ''})`}
+                          ? `👥 Viaje compartido (${numCupos} asiento${numCupos > 1 ? 's' : ''})`
+                          : `🛵 Viaje solo (${numCupos} pasajero${numCupos > 1 ? 's' : ''})`}
                       </Text>
                     )}
                   </View>
@@ -1824,7 +1946,16 @@ export default function RutasScreen() {
                     }}
                   >
                     <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
-                      Ver contraofertas
+                      {(() => {
+                        const total = conteoOfertas[item.id] ?? 0;
+                        const nuevas = Math.max(0, total - (ofertasVistas[item.id] ?? 0));
+                        if (nuevas > 0) {
+                          return `🔔 ${nuevas} ${nuevas === 1 ? 'oferta nueva' : 'ofertas nuevas'}`;
+                        }
+                        return total > 0
+                          ? `Ofertas de choferes (${total})`
+                          : 'Ofertas de choferes';
+                      })()}
                     </Text>
                   </Pressable>
                   <Pressable
@@ -2234,7 +2365,7 @@ export default function RutasScreen() {
                           color: modalidadViaje === 'compartido' ? '#fff' : '#374151',
                         }}
                       >
-                        👥 Cupo Compartido
+                        👥 Viaje compartido (más barato)
                       </Text>
                       <Text
                         style={{
@@ -2265,7 +2396,7 @@ export default function RutasScreen() {
                           color: modalidadViaje === 'solo' ? '#fff' : '#374151',
                         }}
                       >
-                        🛵 Expreso (Solo)
+                        🛵 Viaje solo (más rápido)
                       </Text>
                       <Text
                         style={{
@@ -2328,7 +2459,7 @@ export default function RutasScreen() {
               >
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontWeight: '700', color: '#111827', fontSize: 13 }}>
-                    📦 Modo Mandado / Encargo (+ S/ 2.00)
+                    📦 Encargo (+ S/ 2.00)
                   </Text>
                   <Text style={{ color: '#6b7280', fontSize: 11 }}>
                     Traer compras o paquetes sin que viajes
@@ -2565,7 +2696,11 @@ export default function RutasScreen() {
       </Modal>
 
       {/* Modal Bienvenida Renovado */}
-      <Modal visible={modalBienvenida} transparent animationType="fade">
+      <Modal
+        visible={ventanaInicial === 'bienvenida' && modalBienvenida && !viajeActivo}
+        transparent
+        animationType="fade"
+      >
         <View
           style={{
             flex: 1,
@@ -2585,7 +2720,7 @@ export default function RutasScreen() {
             <View style={styles.guiaCardItem}>
               <Text style={styles.guiaCardTitle}>🛵 Rutas y Colectivos</Text>
               <Text style={styles.guiaCardDesc}>
-                Pide tu moto con GPS, elige Cupo Compartido o Expreso y negocia tu tarifa justa.
+                Pide tu moto con GPS, elige viaje compartido o viaje solo y negocia tu tarifa justa.
               </Text>
             </View>
 
@@ -2764,7 +2899,7 @@ export default function RutasScreen() {
 
       {/* Modal Video Novedad / Anuncio del Admin con Omitir y No volver a mostrar */}
       <Modal
-        visible={modalVideoPromo && !!videoPromo}
+        visible={ventanaInicial === 'video' && modalVideoPromo && !!videoPromo && !viajeActivo}
         transparent
         animationType="fade"
         onRequestClose={() => setModalVideoPromo(false)}
@@ -2797,17 +2932,29 @@ export default function RutasScreen() {
               </Pressable>
             </View>
 
-            {videoPromo?.videoUrl && VideoComponent ? (
-              <VideoComponent
-                source={{ uri: videoPromo.videoUrl }}
-                style={{ width: '100%', height: 260, borderRadius: 14, backgroundColor: '#000' }}
-                useNativeControls
-                resizeMode="contain"
-                shouldPlay
+            {videoPromo?.videoUrl && Platform.OS === 'web' ? (
+              <video
+                src={videoPromo.videoUrl}
+                controls
+                autoPlay
+                playsInline
+                style={{
+                  width: '100%',
+                  height: 260,
+                  borderRadius: 14,
+                  backgroundColor: '#000',
+                  objectFit: 'contain',
+                }}
               />
             ) : (
               <Pressable
-                onPress={() => videoPromo?.videoUrl && Linking.openURL(videoPromo.videoUrl)}
+                onPress={() => {
+                  if (videoPromo?.videoUrl) {
+                    Linking.openURL(videoPromo.videoUrl).catch(() =>
+                      mostrarAlerta('Aviso', 'No se pudo abrir el video.')
+                    );
+                  }
+                }}
                 style={{
                   height: 180,
                   borderRadius: 14,
@@ -2866,7 +3013,7 @@ export default function RutasScreen() {
 
       {/* Modal Encuesta Interactiva con Opciones Reales */}
       <Modal
-        visible={modalEncuesta && !!encuesta}
+        visible={ventanaInicial === 'encuesta' && modalEncuesta && !!encuesta && !viajeActivo}
         transparent
         animationType="fade"
         onRequestClose={() => setModalEncuesta(false)}
@@ -3023,7 +3170,7 @@ export default function RutasScreen() {
             >
               <View>
                 <Text style={{ fontSize: 20, fontWeight: '800', color: '#111827' }}>
-                  Contraofertas
+                  Ofertas de choferes
                 </Text>
                 <Text style={{ color: '#9ca3af', fontSize: 13 }}>
                   Hacia: {modalOfertas?.destino}

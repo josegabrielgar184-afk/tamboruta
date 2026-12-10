@@ -58,7 +58,14 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
-
+import { esCorreoSuperAdmin } from '@/lib/admin';
+import { DIAS_PRUEBA_GRATIS, activarPruebaGratis, extenderMembresia } from '@/lib/membresias';
+import {
+  marcarVerificacionRevisada,
+  migrarDatosPrivadosLegacy,
+  tieneDatosPrivadosLegacy,
+} from '@/lib/verificaciones';
+import { useVerificacionesPendientes } from '@/hooks/useVerificacionesPendientes';
 type AdminTab =
   | 'despacho'
   | 'membresias'
@@ -74,8 +81,6 @@ interface ChoferAliado {
   nombre: string;
   telefono: string;
 }
-
-const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
 
 function getFechaPeruHoy(): string {
   const ahora = new Date();
@@ -116,15 +121,6 @@ function confirmarAccion(titulo: string, mensaje: string, onConfirm: () => void)
   }
 }
 
-function calcularParametrosPlan(plan: string) {
-  const limiteProductos =
-    plan === 'premium' ? 999 : plan === 'oro' ? 40 : plan === 'platino' ? 25 : 12;
-  const prioridadSegundos =
-    plan === 'premium' || plan === 'oro' ? 30 : plan === 'platino' ? 15 : 0;
-  const flashGratisMes = plan === 'premium' ? 2 : plan === 'oro' ? 1 : 0;
-  return { limiteProductos, prioridadSegundos, flashGratisMes };
-}
-
 export default function AdminDashboardScreen() {
   const user = useAuthStore((s) => s.user) as Usuario | null;
   const router = useRouter();
@@ -150,9 +146,10 @@ export default function AdminDashboardScreen() {
   const [alertasReportes, setAlertasReportes] = useState<any[]>([]);
   const [metricasHoy, setMetricasHoy] = useState<any>({});
   const [cargandoMetricaManual, setCargandoMetricaManual] = useState(false);
-  const prevMemCount = useRef(0);
-  const prevFlashCount = useRef(0);
-  const prevAlertasCount = useRef(0);
+  // null = todavía no llegó la primera carga del servidor (no notificar)
+  const prevMemCount = useRef<number | null>(null);
+  const prevFlashCount = useRef<number | null>(null);
+  const prevAlertasCount = useRef<number | null>(null);
 
   const [todosUsuarios, setTodosUsuarios] = useState<any[]>([]);
   const [busquedaUsuario, setBusquedaUsuario] = useState('');
@@ -186,10 +183,13 @@ export default function AdminDashboardScreen() {
     rolStr === 'super_admin' ||
       rolStr === 'superadmin' ||
       (user as any)?.esSuperAdmin ||
-      (emailActual && SUPERADMIN_EMAILS.includes(emailActual))
+      esCorreoSuperAdmin(emailActual, auth.currentUser?.emailVerified)
   );
   const esAyudante = Boolean((user as any)?.esAyudante || rolStr === 'moderador');
   const tieneAcceso = Boolean(user && (esRolAdmin(user.rol) || esSuperAdmin || esAyudante));
+
+  // DNI y fotos de choferes pendientes: verificaciones/{uid} (ya no en usuarios/{uid})
+  const verificacionesPendientes = useVerificacionesPendientes(tieneAcceso);
 
   const permisosUser = (user as any)?.permisos || {};
   const puedeMembresias = esSuperAdmin || permisosUser.aprobarMembresias !== false;
@@ -306,6 +306,22 @@ export default function AdminDashboardScreen() {
   useEffect(() => {
     if (!tieneAcceso) return;
 
+    prevMemCount.current = null;
+    prevFlashCount.current = null;
+    prevAlertasCount.current = null;
+
+    // Solo notifica cuando el conteo sube DESPUÉS de la primera carga real del servidor.
+    // Las cargas desde caché no notifican ni fijan la línea base inicial.
+    const hayNuevos = (
+      contador: { current: number | null },
+      cantidad: number,
+      desdeCache: boolean
+    ): boolean => {
+      const nuevo = contador.current !== null && !desdeCache && cantidad > contador.current;
+      if (!desdeCache || contador.current !== null) contador.current = cantidad;
+      return nuevo;
+    };
+
     const qSolAbiertas = query(collection(db, 'solicitudes'), where('estado', '==', 'abierta'));
     const unsubSol = onSnapshot(qSolAbiertas, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
@@ -321,13 +337,12 @@ export default function AdminDashboardScreen() {
       qMem,
       (snap) => {
         const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-        if (lista.length > prevMemCount.current) {
+        if (hayNuevos(prevMemCount, lista.length, snap.metadata.fromCache)) {
           scheduleNotification(
             '💳 Nueva Membresía por verificar',
             'Un chofer o tienda envió su voucher de pago.'
           );
         }
-        prevMemCount.current = lista.length;
         setSolicitudesMembresia(lista);
         setLoading(false);
       },
@@ -353,13 +368,12 @@ export default function AdminDashboardScreen() {
     );
     const unsubFlash = onSnapshot(qFlash, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-      if (lista.length > prevFlashCount.current) {
+      if (hayNuevos(prevFlashCount, lista.length, snap.metadata.fromCache)) {
         scheduleNotification(
           '⚡ Nueva solicitud Flash (S/ 3)',
           'Una tienda quiere destacar su producto por 24 horas.'
         );
       }
-      prevFlashCount.current = lista.length;
       setSolicitudesFlash(lista);
     });
 
@@ -367,13 +381,12 @@ export default function AdminDashboardScreen() {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
       const pendientes = lista.filter((r) => r.estado !== 'resuelto');
-      if (pendientes.length > prevAlertasCount.current) {
+      if (hayNuevos(prevAlertasCount, pendientes.length, snap.metadata.fromCache)) {
         scheduleNotification(
           '⚠️ Nueva Alerta de Cancelaciones / Reporte',
           'Revisa la pestaña Alertas en tu panel de Admin.'
         );
       }
-      prevAlertasCount.current = pendientes.length;
       setAlertasReportes(lista);
     });
 
@@ -431,6 +444,24 @@ export default function AdminDashboardScreen() {
     };
   }, [tieneAcceso]);
 
+  // Migración única: cuentas antiguas que aún guardan DNI/fotos en usuarios/{uid}
+  const migradosRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!esSuperAdmin) return;
+    const pendientes = todosUsuarios.filter(
+      (u) => tieneDatosPrivadosLegacy(u) && !migradosRef.current.has(u.id)
+    );
+    if (pendientes.length === 0) return;
+    (async () => {
+      for (const u of pendientes) {
+        migradosRef.current.add(u.id);
+        await migrarDatosPrivadosLegacy(u.id, u).catch(() => {
+          migradosRef.current.delete(u.id);
+        });
+      }
+    })();
+  }, [todosUsuarios, esSuperAdmin]);
+
   const resolverReporte = async (repId: string) => {
     await updateDoc(doc(db, 'reportes', repId), {
       estado: 'resuelto',
@@ -469,14 +500,18 @@ export default function AdminDashboardScreen() {
 
   const aprobarChoferVerificado = async (chofer: any) => {
     try {
-      await updateDoc(doc(db, 'usuarios', chofer.id), {
+      // Cuentas antiguas: saca DNI/fotos de usuarios/{uid} antes de aprobar
+      await migrarDatosPrivadosLegacy(chofer.id, chofer);
+      const resultado = await activarPruebaGratis(chofer.id, {
         estadoVerificacion: 'verificado',
         estadoMembresia: 'activa',
-        fechaVencimiento: Date.now() + 15 * 24 * 60 * 60 * 1000,
       });
+      await marcarVerificacionRevisada(chofer.id, 'verificado', user?.uid || 'admin');
       mostrarAlerta(
         'Titularidad Verificada',
-        `${chofer.nombre} ya tiene el sello Verificado y 15 días gratis.`
+        resultado.otorgada
+          ? `${chofer.nombre} ya tiene el sello Verificado y ${DIAS_PRUEBA_GRATIS} días gratis.`
+          : `${chofer.nombre} ya tiene el sello Verificado. Ya había usado su prueba gratis, así que su vencimiento no cambió.`
       );
     } catch {
       mostrarAlerta('Error', 'No se pudo verificar.');
@@ -489,25 +524,10 @@ export default function AdminDashboardScreen() {
       return;
     }
     try {
-      const uObj = todosUsuarios.find((u) => u.id === sol.uid);
-      const baseFecha =
-        uObj?.fechaVencimiento && uObj.fechaVencimiento > Date.now()
-          ? uObj.fechaVencimiento
-          : Date.now();
       const dias = Number(sol.dias || 30);
       const plan = sol.plan || 'plata';
-      const { limiteProductos, prioridadSegundos, flashGratisMes } = calcularParametrosPlan(plan);
-
-      await updateDoc(doc(db, 'usuarios', sol.uid), {
-        estadoMembresia: 'activa',
-        plan,
-        limiteProductos,
-        prioridadSegundos,
-        flashGratisMes,
-        ventaja3Seg: plan === 'oro' || plan === 'premium',
-        fechaVencimiento: baseFecha + dias * 24 * 60 * 60 * 1000,
-        pagoPendiente: false,
-      });
+      // Suma sobre la fecha vigente sin pisar días ya pagados (lib/membresias)
+      await extenderMembresia(sol.uid, plan, dias);
 
       await eliminarVoucherStorage(sol.voucherUrl);
 
@@ -585,14 +605,17 @@ export default function AdminDashboardScreen() {
     try {
       if (esModActual) {
         await updateDoc(doc(db, 'usuarios', targetUser.id), {
-          rol: targetUser.rolAnterior || 'pasajero',
+          rol:
+            targetUser.rolAnterior && targetUser.rolAnterior !== 'pasajero'
+              ? targetUser.rolAnterior
+              : 'cliente',
           esAyudante: false,
           permisos: null,
         });
         mostrarAlerta('Actualizado', `${targetUser.nombre} ya no es ayudante.`);
       } else {
         await updateDoc(doc(db, 'usuarios', targetUser.id), {
-          rolAnterior: targetUser.rol || 'pasajero',
+          rolAnterior: targetUser.rol || 'cliente',
           rol: 'moderador',
           esAyudante: true,
           permisos: {
@@ -632,15 +655,21 @@ export default function AdminDashboardScreen() {
   const seleccionarVideoGaleria = async () => {
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+        mediaTypes: ['videos'],
         allowsEditing: false,
-        quality: 0.8,
       });
-      if (!res.canceled && res.assets[0].uri) {
+      if (!res.canceled && res.assets[0]?.uri) {
+        const asset = res.assets[0];
         setSubiendoVideo(true);
+        // Extensión real del video (mp4, mov, webm...) en lugar de asumir siempre .mp4
+        const extDesdeMime = asset.mimeType?.startsWith('video/')
+          ? asset.mimeType.split('/')[1]?.replace('quicktime', 'mov')
+          : undefined;
+        const extDesdeNombre = asset.fileName?.split('.').pop()?.toLowerCase();
+        const extension = extDesdeMime || extDesdeNombre || 'mp4';
         const url = await subirImagenStorage(
-          res.assets[0].uri,
-          `configuracion/video_promo_${Date.now()}.mp4`
+          asset.uri,
+          `configuracion/video_promo_${Date.now()}.${extension}`
         );
         setVideoPromoUrl(url);
         setVideoPromoActivo(true);
@@ -677,7 +706,7 @@ export default function AdminDashboardScreen() {
   const subirImagenQr = async () => {
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.6,
@@ -840,6 +869,15 @@ export default function AdminDashboardScreen() {
   const choferesPendientes = todosUsuarios.filter(
     (u) => u.rol === 'chofer' && u.estadoVerificacion === 'pendiente'
   );
+  const choferesPendientesConDatos = choferesPendientes.map((ch) => {
+    const v = verificacionesPendientes[ch.id];
+    return {
+      ...ch,
+      dniNumero: v?.dniNumero ?? ch.dniNumero ?? '—',
+      fotoDniUrl: v?.fotoDniUrl ?? ch.fotoDniUrl,
+      fotoPlacaUrl: v?.fotoPlacaUrl ?? ch.fotoPlacaUrl,
+    };
+  });
   const choferesEnLineaReales = todosUsuarios.filter(
     (u) => u.rol === 'chofer' && u.enLinea === true
   );
@@ -1752,7 +1790,7 @@ export default function AdminDashboardScreen() {
                   Choferes esperando validación de titularidad ({choferesPendientes.length})
                 </Text>
               </View>
-              {choferesPendientes.map((ch) => (
+              {choferesPendientesConDatos.map((ch) => (
                 <View
                   key={ch.id}
                   style={{
@@ -1800,7 +1838,7 @@ export default function AdminDashboardScreen() {
                     }}
                   >
                     <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                      ✓ Verificar Titularidad (15 días gratis)
+                      ✓ Verificar Titularidad ({DIAS_PRUEBA_GRATIS} días gratis)
                     </Text>
                   </Pressable>
                 </View>

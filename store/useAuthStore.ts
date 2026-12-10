@@ -13,13 +13,15 @@ import {
   doc,
   getDoc,
   setDoc,
-  updateDoc,
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import { esCorreoSuperAdmin } from '@/lib/admin';
+import { activarPruebaGratis } from '@/lib/membresias';
 import type { Rol, Usuario } from '@/types';
 
-const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
+/** Roles que un usuario puede pedirse a sí mismo. Los roles de admin solo los asigna el Super Admin. */
+type RolAutoasignable = Extract<Rol, 'chofer' | 'tienda'>;
 
 interface AuthState {
   user: (Usuario & { esSuperAdmin?: boolean; plan?: string; fechaVencimiento?: number }) | null;
@@ -36,7 +38,7 @@ interface AuthState {
   ) => Promise<void>;
   logout: () => Promise<void>;
   refrescarPerfil: () => Promise<void>;
-  solicitarRol: (rol: Rol) => Promise<void>;
+  solicitarRol: (rol: RolAutoasignable) => Promise<void>;
 }
 
 const APP_VERSION = '1.0.0';
@@ -51,7 +53,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
         try {
-          const perfil = await cargarPerfil(fbUser.uid, fbUser.email);
+          const perfil = await cargarPerfil(fbUser.uid, fbUser.email, fbUser.emailVerified);
           set({ firebaseUser: fbUser, user: perfil, inicializado: true });
         } catch {
           set({ firebaseUser: fbUser, user: null, inicializado: true });
@@ -67,7 +69,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ loading: true });
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
-      const perfil = await cargarPerfil(cred.user.uid, cred.user.email);
+      const perfil = await cargarPerfil(cred.user.uid, cred.user.email, cred.user.emailVerified);
       set({ user: perfil, firebaseUser: cred.user });
     } finally {
       set({ loading: false });
@@ -82,18 +84,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const cred = await signInWithPopup(auth, provider);
       const fbUser = cred.user;
       const emailNorm = (fbUser.email || '').trim().toLowerCase();
-      const esAdmin = SUPERADMIN_EMAILS.includes(emailNorm);
+      const esAdmin = esCorreoSuperAdmin(fbUser.email, fbUser.emailVerified);
 
-      let perfil = await cargarPerfil(fbUser.uid, fbUser.email);
+      let perfil = await cargarPerfil(fbUser.uid, fbUser.email, fbUser.emailVerified);
 
       if (!perfil) {
+        // El cliente ya no se asigna roles de admin ni esSuperAdmin: siempre nace como 'cliente'
         const nuevo: any = {
           uid: fbUser.uid,
           email: emailNorm,
           nombre: fbUser.displayName || 'Usuario Google',
           celular: '',
-          rol: esAdmin ? 'super_admin' : 'cliente',
-          esSuperAdmin: esAdmin,
+          rol: 'cliente',
           caserio: 'CP3',
           strikes: 0,
           viajes_completados: 0,
@@ -106,7 +108,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           { ...nuevo, createdAt: serverTimestamp() },
           { merge: true }
         );
-        perfil = nuevo;
+        // esSuperAdmin solo vive en memoria para mostrar el panel (no se guarda en Firestore)
+        perfil = { ...nuevo, esSuperAdmin: esAdmin };
       }
 
       set({ user: perfil, firebaseUser: fbUser });
@@ -121,15 +124,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const cred = await createUserWithEmailAndPassword(auth, email, password);
       await updateProfile(cred.user, { displayName: data.nombre });
       const emailNorm = email.trim().toLowerCase();
-      const esAdmin = SUPERADMIN_EMAILS.includes(emailNorm);
+      // Un correo recién registrado con contraseña no está verificado: nunca es admin aquí
+      const esAdmin = esCorreoSuperAdmin(emailNorm, cred.user.emailVerified);
 
       const nuevo: any = {
         uid: cred.user.uid,
         email: emailNorm,
         nombre: data.nombre,
         celular: data.celular,
-        rol: esAdmin ? 'super_admin' : 'cliente',
-        esSuperAdmin: esAdmin,
+        rol: 'cliente',
         caserio: data.caserio,
         strikes: 0,
         viajes_completados: 0,
@@ -141,7 +144,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         ...nuevo,
         createdAt: serverTimestamp(),
       });
-      set({ user: nuevo, firebaseUser: cred.user });
+      set({ user: { ...nuevo, esSuperAdmin: esAdmin }, firebaseUser: cred.user });
     } finally {
       set({ loading: false });
     }
@@ -160,32 +163,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refrescarPerfil: async () => {
     const fbUser = auth.currentUser;
     if (!fbUser) return;
-    const perfil = await cargarPerfil(fbUser.uid, fbUser.email);
+    const perfil = await cargarPerfil(fbUser.uid, fbUser.email, fbUser.emailVerified);
     set({ user: perfil });
   },
 
-  solicitarRol: async (rol: Rol) => {
+  solicitarRol: async (rol: RolAutoasignable) => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
-    const diasGratis = 15;
-    const fin = new Date();
-    fin.setDate(fin.getDate() + diasGratis);
+    if (rol !== 'chofer' && rol !== 'tienda') return;
 
-    await updateDoc(doc(db, 'usuarios', uid), {
-      rol,
-      plan: 'plata',
-      estadoMembresia: 'activa',
-      limiteProductos: 12,
-      fechaVencimiento: Date.now() + diasGratis * 24 * 60 * 60 * 1000,
-      fecha_fin_prueba: fin.toISOString(),
-    });
+    // Prueba gratis única y compartida (lib/membresias): no pisa días pagados ni se repite
+    await activarPruebaGratis(uid, { rol, estadoMembresia: 'activa' });
     await get().refrescarPerfil();
   },
 }));
 
-async function cargarPerfil(uid: string, email?: string | null) {
-  const emailNorm = (email || '').toLowerCase();
-  const esAdminEmail = SUPERADMIN_EMAILS.includes(emailNorm);
+async function cargarPerfil(uid: string, email?: string | null, emailVerificado?: boolean) {
+  const esAdminEmail = esCorreoSuperAdmin(email, emailVerificado);
 
   const snap = await getDoc(doc(db, 'usuarios', uid));
   if (!snap.exists()) {
@@ -213,10 +207,6 @@ async function cargarPerfil(uid: string, email?: string | null) {
     d.esSuperAdmin === true ||
     d.rol === 'super_admin' ||
     d.rol === 'superadmin';
-
-  if (esAdminEmail && !d.esSuperAdmin) {
-    updateDoc(doc(db, 'usuarios', uid), { esSuperAdmin: true }).catch(() => {});
-  }
 
   return {
     ...d,

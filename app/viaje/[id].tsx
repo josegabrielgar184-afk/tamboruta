@@ -853,9 +853,9 @@ export default function ViajeChatScreen() {
             <Text style={{ fontSize: 11, color: '#6b7280' }}>
               {etapaActual === 'hacia_cliente'
                 ? info?.choferLlegoPunto
-                  ? 'Etapa 1: Chofer en el punto de recojo ✓'
-                  : 'Etapa 1: Chofer yendo al punto de recojo'
-                : 'Etapa 2: Pasajero a bordo rumbo al destino'}
+                  ? 'El chofer ya llegó al punto de recojo ✓'
+                  : 'El chofer viene en camino'
+                : 'Vas en camino a tu destino'}
             </Text>
           </View>
         </View>

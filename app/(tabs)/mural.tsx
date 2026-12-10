@@ -23,6 +23,8 @@ import {
   doc,
   deleteDoc,
   where,
+  getDocs,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   LayoutGrid,
@@ -42,11 +44,11 @@ import * as ImagePicker from 'expo-image-picker';
 import { auth, db } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
+import { esCorreoSuperAdmin } from '@/lib/admin';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
+import { pedirMotivoYReportar } from '@/lib/reportes';
 
 type CategoriaMural = 'chambas' | 'perdidos' | 'avisos';
-
-const SUPERADMIN_EMAILS = ['garricraft@gmail.com', 'josegabriel@gmail.com'];
 
 const PALETA_WHATSAPP = [
   { nombre: '#0284c7', fondo: '#f0f9ff', borde: '#bae6fd' },
@@ -132,47 +134,63 @@ interface ComentarioMural {
   createdAt: any;
 }
 
-function contieneTextoProhibido(texto: string): { valido: boolean; razon: string } {
-  const t = texto.toLowerCase();
+/** Minúsculas y sin tildes, para comparar palabras sin importar acentos. */
+function normalizarParaFiltro(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase();
+}
 
+/** true solo si la palabra o frase aparece COMPLETA (no dentro de otra: "solicita" ≠ "cita"). */
+function contienePalabraCompleta(textoNormalizado: string, palabra: string): boolean {
+  const escapada = palabra.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  return new RegExp(`(^|[^a-z0-9])${escapada}($|[^a-z0-9])`).test(textoNormalizado);
+}
+
+// Palabras y frases completas (sin tildes). Se evitaron palabras sueltas que bloquean
+// avisos normales: "cita" (solicita), "sex" (sexto), "mi cuarto" (alquilo mi cuarto), "soltera".
+const PALABRAS_CENSURADAS = [
+  'busco pareja',
+  'busco novia',
+  'busco novio',
+  'chica linda',
+  'chico lindo',
+  'ven a mi cuarto',
+  'ven a mi cama',
+  'sexo',
+  'sex',
+  'puta',
+  'puto',
+  'mierda',
+  'carajo',
+  'imbecil',
+  'idiota',
+];
+
+function contieneTextoProhibido(texto: string): { valido: boolean; razon: string } {
+  const t = normalizarParaFiltro(texto);
+
+  // Sin celulares en avisos ni comentarios: los vecinos coordinan dentro de TamboRuta
   const soloDigitos = t.replace(/[\s.\-()]/g, '');
   if (/(?:\+?51)?9\d{8}/.test(soloDigitos)) {
     return {
       valido: false,
       razon:
-        'Por seguridad no se permite escribir números de celular. Coordina aquí mismo en los comentarios públicos.',
+        'Por seguridad no se permiten números de celular. Coordina aquí mismo en los comentarios del aviso.',
     };
   }
 
-  const linkRegex = /(http|https|www\.|wa\.me|instagram\.com|facebook\.com|tiktok\.com|@)/;
+  const linkRegex = /(https?:\/\/|www\.|wa\.me|instagram\.com|facebook\.com|tiktok\.com|@[a-z0-9_.]{3,})/;
   if (linkRegex.test(t)) {
     return {
       valido: false,
-      razon: 'No se permiten enlaces ni redes sociales externas. Todo se coordina aquí adentro.',
+      razon: 'No se permiten enlaces ni usuarios de redes sociales. Todo se coordina aquí adentro.',
     };
   }
 
-  const palabrasCensuradas = [
-    'busco pareja',
-    'busco novia',
-    'busco novio',
-    'soltera',
-    'soltero',
-    'chica linda',
-    'chico lindo',
-    'cita',
-    'beso',
-    'sex',
-    'mi cama',
-    'mi cuarto',
-    'puta',
-    'mierda',
-    'carajo',
-    'imbecil',
-    'idiota',
-  ];
-  for (const palabra of palabrasCensuradas) {
-    if (t.includes(palabra)) {
+  for (const palabra of PALABRAS_CENSURADAS) {
+    if (contienePalabraCompleta(t, palabra)) {
       return {
         valido: false,
         razon:
@@ -221,7 +239,7 @@ export default function MuralScreen() {
     storeUser?.esSuperAdmin === true ||
       perfil?.esSuperAdmin === true ||
       perfil?.esAyudante === true ||
-      (emailActual && SUPERADMIN_EMAILS.includes(emailActual))
+      esCorreoSuperAdmin(emailActual, auth.currentUser?.emailVerified ?? firebaseUser?.emailVerified)
   );
 
   useEffect(() => {
@@ -233,15 +251,22 @@ export default function MuralScreen() {
   }, [uid]);
 
   useEffect(() => {
-    const q = query(
-      collection(db, 'mural'),
-      where('tipo', '==', 'comunidad'),
-      where('estado', '==', 'abierta')
-    );
+    let unsub: () => void = () => {};
+    let cancelado = false;
 
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    // Solo avisos vigentes (expiraEn > ahora). Requiere el índice compuesto
+    // tipo + estado + expiraEn (firestore.indexes.json). Si aún no existe, se usa la
+    // consulta anterior y se filtra en el celular para no dejar el Mural vacío.
+    const suscribir = (soloVigentes: boolean) => {
+      const filtros = [
+        where('tipo', '==', 'comunidad'),
+        where('estado', '==', 'abierta'),
+        ...(soloVigentes ? [where('expiraEn', '>', Date.now())] : []),
+      ];
+      const q = query(collection(db, 'mural'), ...filtros);
+      unsub = onSnapshot(
+        q,
+        (snap) => {
         const ahora = Date.now();
         const vigentes: PublicacionMural[] = [];
 
@@ -263,9 +288,21 @@ export default function MuralScreen() {
         setTodasPublicaciones(vigentes);
         setLoading(false);
       },
-      () => setLoading(false)
-    );
-    return unsub;
+        (error: any) => {
+          if (soloVigentes && !cancelado && error?.code === 'failed-precondition') {
+            suscribir(false);
+            return;
+          }
+          setLoading(false);
+        }
+      );
+    };
+
+    suscribir(true);
+    return () => {
+      cancelado = true;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -386,6 +423,15 @@ export default function MuralScreen() {
         : '¿Ya resolviste este aviso y deseas borrarlo del mural?',
       async () => {
         try {
+          // Borra primero los comentarios (en lotes) y al final el aviso,
+          // para no dejar comentarios huérfanos en Firestore.
+          const comentariosSnap = await getDocs(collection(db, 'mural', pubId, 'comentarios'));
+          const docsComentarios = comentariosSnap.docs;
+          for (let i = 0; i < docsComentarios.length; i += 400) {
+            const lote = writeBatch(db);
+            docsComentarios.slice(i, i + 400).forEach((c) => lote.delete(c.ref));
+            await lote.commit();
+          }
           await deleteDoc(doc(db, 'mural', pubId));
           if (pubComentarios?.id === pubId) setPubComentarios(null);
         } catch {
@@ -463,8 +509,8 @@ export default function MuralScreen() {
         <View style={styles.avisoSeguridad}>
           <ShieldAlert color="#92400e" size={16} />
           <Text style={{ color: '#92400e', fontSize: 11, fontWeight: '700', flex: 1 }}>
-            Espacio Público Seguro: Todos los comentarios son visibles para la comunidad. Se
-            bloquean automáticamente números de celular, enlaces y faltas de respeto.
+            Espacio Público Seguro: los comentarios son visibles para toda la comunidad. Coordina
+            aquí mismo: se bloquean celulares, enlaces y faltas de respeto. Usa ⚑ para reportar.
           </Text>
         </View>
       </View>
@@ -600,6 +646,26 @@ export default function MuralScreen() {
                     {getEtiquetaCategoria(item.categoria)} · Quedan {horasRestantes}h
                   </Text>
                 </View>
+
+                {!esMio && (
+                  <Pressable
+                    onPress={() =>
+                      pedirMotivoYReportar({
+                        tipo: 'aviso_mural',
+                        referenciaId: item.id,
+                        acusadoUid: item.creadorUid,
+                        acusadoNombre: item.creadorNombre,
+                        resumen: item.descripcion,
+                        reportanteUid: uid || null,
+                        reportanteNombre: perfil?.nombre || storeUser?.nombre,
+                      })
+                    }
+                    hitSlop={8}
+                    style={{ paddingHorizontal: 6, paddingVertical: 4, marginRight: 4 }}
+                  >
+                    <Text style={{ fontSize: 11, color: '#9ca3af', fontWeight: '700' }}>⚑ Reportar</Text>
+                  </Pressable>
+                )}
 
                 {esModerador && !esMio && (
                   <Pressable
@@ -809,7 +875,7 @@ export default function MuralScreen() {
               </>
             )}
 
-            <Text style={styles.label}>Detalle del aviso (No escribir celulares):</Text>
+            <Text style={styles.label}>Detalle del aviso (sin celulares, coordina aquí):</Text>
             <TextInput
               value={descNueva}
               onChangeText={setDescNueva}
@@ -998,11 +1064,32 @@ export default function MuralScreen() {
                           ) : null}
                         </Text>
 
-                        {puedeBorrar && (
-                          <Pressable onPress={() => eliminarComentario(c.id)} hitSlop={8}>
-                            <Trash2 color="#dc2626" size={13} />
-                          </Pressable>
-                        )}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          {!esMioComentario && pubComentarios ? (
+                            <Pressable
+                              onPress={() =>
+                                pedirMotivoYReportar({
+                                  tipo: 'comentario_mural',
+                                  referenciaId: c.id,
+                                  referenciaPadreId: pubComentarios.id,
+                                  acusadoUid: c.autorUid,
+                                  acusadoNombre: c.autorNombre,
+                                  resumen: c.texto,
+                                  reportanteUid: uid || null,
+                                  reportanteNombre: perfil?.nombre || storeUser?.nombre,
+                                })
+                              }
+                              hitSlop={8}
+                            >
+                              <Text style={{ fontSize: 10, color: '#9ca3af', fontWeight: '700' }}>⚑</Text>
+                            </Pressable>
+                          ) : null}
+                          {puedeBorrar && (
+                            <Pressable onPress={() => eliminarComentario(c.id)} hitSlop={8}>
+                              <Trash2 color="#dc2626" size={13} />
+                            </Pressable>
+                          )}
+                        </View>
                       </View>
                       <Text style={{ fontSize: 14, color: '#1f2937', lineHeight: 19 }}>
                         {c.texto}

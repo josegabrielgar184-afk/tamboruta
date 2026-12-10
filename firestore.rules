@@ -1,0 +1,688 @@
+rules_version = '2';
+
+// =============================================================================
+//  TamboRuta · Reglas de seguridad de Cloud Firestore
+//  Adaptadas a: lib/membresias.ts, lib/verificaciones.ts, lib/admin.ts,
+//  store/useAuthStore.ts, Perfil, Panel Admin, Rutas, Viaje, Tienda, Mural y Reservas.
+//
+//  Principios:
+//   - Todo lo que no está permitido explícitamente queda DENEGADO.
+//   - Los roles de admin (esSuperAdmin, esAyudante, rol admin/moderador) solo los asigna el Super Admin.
+//   - plan / fechaVencimiento / pruebaUsada solo los cambia el staff, salvo la prueba
+//     gratis ÚNICA (activarPruebaGratis) y el descuento de 1 cupo Flash gratis.
+//   - DNI y fotos de documentos viven solo en verificaciones/{uid}.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Utilidades generales
+    // -------------------------------------------------------------------------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function myUid() {
+      return request.auth.uid;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && myUid() == userId;
+    }
+
+    function userPath(userId) {
+      return /databases/$(database)/documents/usuarios/$(userId);
+    }
+
+    function myUserData() {
+      return get(userPath(myUid())).data;
+    }
+
+    function myUserExists() {
+      return exists(userPath(myUid()));
+    }
+
+    // Si el usuario no tiene documento, la evaluación falla y se deniega (nunca es chofer/tienda)
+    function myRol() {
+      return myUserData().get('rol', '');
+    }
+
+    function clavesCambiadas() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function ahoraMs() {
+      return request.time.toMillis();
+    }
+
+    // -------------------------------------------------------------------------
+    // Administración (mismo criterio que lib/admin.ts: correo SOLO si está verificado)
+    // -------------------------------------------------------------------------
+    function rolesAdmin() {
+      return ['super_admin', 'superadmin', 'admin', 'moderador', 'ayudante'];
+    }
+
+    function rolesPublicos() {
+      return ['cliente', 'pasajero', 'chofer', 'tienda'];
+    }
+
+    function correoSuperAdminVerificado() {
+      return signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') in ['garricraft@gmail.com', 'josegabriel@gmail.com'];
+    }
+
+    function isSuperAdmin() {
+      return signedIn() && (
+        correoSuperAdminVerificado()
+        || (myUserExists() && (
+              myUserData().get('esSuperAdmin', false) == true
+              || myUserData().get('rol', '') in ['super_admin', 'superadmin']
+           ))
+      );
+    }
+
+    // Staff = Super Admin o ayudantes/moderadores designados por él
+    function isStaff() {
+      return isSuperAdmin() || (
+        signedIn() && myUserExists() && (
+          myUserData().get('esAyudante', false) == true
+          || myUserData().get('rol', '') in ['admin', 'moderador', 'ayudante']
+        )
+      );
+    }
+
+    // Permisos finos de ayudantes (Panel Admin → Equipo). Por defecto true, como en la app.
+    function staffPuede(permiso) {
+      return isSuperAdmin() || (
+        isStaff() && myUserData().get('permisos', {}).get(permiso, true) != false
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // usuarios/{userId} — perfil PÚBLICO (los datos privados van en verificaciones)
+    // -------------------------------------------------------------------------
+    function camposPrivadosVerificacion() {
+      return ['dniNumero', 'fotoDniUrl', 'fotoPlacaUrl'];
+    }
+
+    // Nunca los cambia el propio usuario
+    function camposSoloStaff() {
+      return ['esSuperAdmin', 'esAyudante', 'permisos', 'rolAnterior',
+              'calificacion_promedio', 'calificacionTotal', 'calificacionVotos',
+              'strikes', 'bloqueadoHasta', 'mesesPagados', 'uid'];
+    }
+
+    // Campos de membresía: solo staff, salvo prueba gratis única o descuento de cupo Flash
+    function camposMembresia() {
+      return ['plan', 'fechaVencimiento', 'pruebaUsada', 'pruebaActivadaEn',
+              'limiteProductos', 'prioridadSegundos', 'ventaja3Seg', 'flashGratisMes'];
+    }
+
+    // Prueba gratis única: replica activarPruebaGratis() de lib/membresias.ts (30 días)
+    function esPruebaGratisUnica() {
+      let dias30 = 30 * 24 * 60 * 60 * 1000;
+      let margen = 60 * 60 * 1000; // tolerancia al reloj del celular
+      let previa = resource.data.get('fechaVencimiento', 0);
+      let nueva = request.resource.data.get('fechaVencimiento', 0);
+      let vigente = previa is number && previa > ahoraMs();
+      let cambios = clavesCambiadas();
+      return resource.data.get('pruebaUsada', false) != true
+        && request.resource.data.get('pruebaUsada', false) == true
+        && nueva is number
+        && ((vigente && nueva <= previa + dias30 + margen)
+            || (!vigente && nueva <= ahoraMs() + dias30 + margen))
+        && !cambios.hasAny(['ventaja3Seg'])
+        && (
+          !cambios.hasAny(['plan', 'limiteProductos', 'prioridadSegundos', 'flashGratisMes'])
+          || (
+            !('plan' in resource.data)
+            && request.resource.data.plan == 'plata'
+            && request.resource.data.limiteProductos == 12
+            && request.resource.data.prioridadSegundos == 0
+            && request.resource.data.flashGratisMes == 0
+          )
+        );
+    }
+
+    // Usar 1 cupo de Flash gratis (va en el mismo batch que productos/{id}.flash = true)
+    function esDescuentoCupoFlash() {
+      let cambios = clavesCambiadas();
+      let antes = resource.data.get('flashGratisMes', 0);
+      return cambios.hasAny(['flashGratisMes'])
+        && !cambios.hasAny(['plan', 'fechaVencimiento', 'pruebaUsada', 'pruebaActivadaEn',
+                            'limiteProductos', 'prioridadSegundos', 'ventaja3Seg'])
+        && antes is number && antes > 0
+        && request.resource.data.flashGratisMes == antes - 1;
+    }
+
+    function membresiaSelfOk() {
+      return !clavesCambiadas().hasAny(camposMembresia())
+        || esPruebaGratisUnica()
+        || esDescuentoCupoFlash();
+    }
+
+    function autoEdicionPerfilOk(userId) {
+      let diff = request.resource.data.diff(resource.data);
+      let cambios = diff.affectedKeys();
+      return isOwner(userId)
+        && !cambios.hasAny(camposSoloStaff())
+        // DNI/fotos: solo se pueden BORRAR del perfil público, nunca agregar ni cambiar
+        && !diff.addedKeys().hasAny(camposPrivadosVerificacion())
+        && !diff.changedKeys().hasAny(camposPrivadosVerificacion())
+        && (!cambios.hasAny(['rol']) || request.resource.data.rol in rolesPublicos())
+        && (!cambios.hasAny(['estadoVerificacion'])
+            || request.resource.data.estadoVerificacion == 'pendiente')
+        && (!cambios.hasAny(['estadoMembresia'])
+            || request.resource.data.estadoMembresia in ['pendiente', 'trial', 'activa'])
+        && (!cambios.hasAny(['cancelacionesViaje'])
+            || request.resource.data.cancelacionesViaje
+                 == resource.data.get('cancelacionesViaje', 0) + 1)
+        && membresiaSelfOk();
+    }
+
+    // Calificación al terminar un viaje (app/viaje/[id].tsx): +1 voto y +1..5 estrellas
+    function esCalificacionDeOtroUsuario(userId) {
+      let votos = resource.data.get('calificacionVotos', 0);
+      let total = resource.data.get('calificacionTotal', 0);
+      return signedIn()
+        && myUid() != userId
+        && clavesCambiadas().hasOnly(['calificacionTotal', 'calificacionVotos'])
+        && request.resource.data.calificacionVotos == votos + 1
+        && request.resource.data.calificacionTotal >= total + 1
+        && request.resource.data.calificacionTotal <= total + 5;
+    }
+
+    // Ayudantes: pueden aprobar/suspender, pero NO crear admins ni tocar permisos
+    function edicionStaffOk() {
+      return isSuperAdmin() || (
+        isStaff()
+        && !clavesCambiadas().hasAny(['esSuperAdmin', 'esAyudante', 'permisos', 'rolAnterior'])
+        && (!clavesCambiadas().hasAny(['rol']) || request.resource.data.rol in rolesPublicos())
+      );
+    }
+
+    match /usuarios/{userId} {
+      // Cada uno lee su perfil; el staff todo; los perfiles de choferes y tiendas son
+      // públicos (radar de motos, catálogo y página del vendedor, también para invitados).
+      allow read: if isOwner(userId)
+        || isStaff()
+        || resource.data.rol in ['chofer', 'tienda'];
+
+      // Registro (correo o Google): siempre rol público y sin campos privilegiados
+      // (store/useAuthStore.ts escribe uid, strikes: 0 y calificacion_promedio: 5 al registrarse)
+      allow create: if isSuperAdmin() || (
+        isOwner(userId)
+        && request.resource.data.get('rol', 'cliente') in rolesPublicos()
+        && request.resource.data.get('uid', userId) == userId
+        && request.resource.data.get('strikes', 0) == 0
+        && request.resource.data.get('calificacion_promedio', 5) == 5
+        && !request.resource.data.keys().hasAny(['esSuperAdmin', 'esAyudante', 'permisos',
+              'rolAnterior', 'calificacionTotal', 'calificacionVotos', 'bloqueadoHasta',
+              'mesesPagados', 'estadoVerificacion', 'cancelacionesViaje'])
+        && !request.resource.data.keys().hasAny(camposMembresia())
+        && !request.resource.data.keys().hasAny(camposPrivadosVerificacion())
+      );
+
+      allow update: if autoEdicionPerfilOk(userId)
+        || esCalificacionDeOtroUsuario(userId)
+        || edicionStaffOk();
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // verificaciones/{userId} — DNI y fotos (PRIVADO: dueño + staff)
+    // -------------------------------------------------------------------------
+    match /verificaciones/{userId} {
+      allow read: if isOwner(userId) || isStaff();
+
+      allow create: if isStaff() || (
+        isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.get('estado', 'pendiente') == 'pendiente'
+        && !request.resource.data.keys().hasAny(['revisadoPor', 'revisadoEn'])
+      );
+
+      // El dueño puede reenviar su postulación (vuelve a 'pendiente'), nunca autoaprobarse
+      allow update: if isStaff() || (
+        isOwner(userId)
+        && request.resource.data.get('estado', 'pendiente') == 'pendiente'
+        && !clavesCambiadas().hasAny(['uid', 'revisadoPor', 'revisadoEn'])
+      );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // solicitudes/{solId} — pedidos de mototaxi
+    // -------------------------------------------------------------------------
+    function solicitudExpirada() {
+      // Misma regla que la app: 12 minutos desde creadoTimestamp
+      return resource.data.get('estado', '') == 'abierta'
+        && resource.data.get('creadoTimestamp', null) is number
+        && resource.data.creadoTimestamp < ahoraMs() - 12 * 60 * 1000;
+    }
+
+    function esChoferQueAcepta() {
+      return myRol() == 'chofer'
+        && resource.data.estado == 'abierta'
+        && request.resource.data.estado == 'aceptada'
+        && request.resource.data.choferUid == myUid()
+        && !(myUid() in resource.data.get('choferesRechazadosEnRuta', []))
+        && clavesCambiadas().hasOnly(['estado', 'choferUid', 'choferNombre',
+                                  'precioAcordado', 'pinSeguridad']);
+    }
+
+    function esChoferQueLibera() {
+      return resource.data.get('choferUid', null) == myUid()
+        && request.resource.data.estado == 'abierta'
+        && request.resource.data.choferUid == null
+        && clavesCambiadas().hasOnly(['estado', 'choferUid', 'choferNombre',
+                                  'ultimoMotivoCancelacion']);
+    }
+
+    match /solicitudes/{solId} {
+      // Solo usuarios con sesión: las abiertas (para choferes) o las propias / asignadas
+      allow read: if signedIn() && (
+        resource.data.estado == 'abierta'
+        || resource.data.clienteUid == myUid()
+        || resource.data.get('choferUid', null) == myUid()
+        || isStaff()
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.clienteUid == myUid()
+        && request.resource.data.estado == 'abierta'
+        && !request.resource.data.keys().hasAny(['choferUid', 'pinSeguridad', 'precioAcordado'])
+        && request.resource.data.precio is number
+        && request.resource.data.precio > 0;
+
+      allow update: if signedIn() && (
+        // Pasajero dueño: cancelar, reabrir o aceptar una oferta (no puede cambiar de dueño)
+        (resource.data.clienteUid == myUid()
+          && request.resource.data.clienteUid == myUid())
+        || esChoferQueAcepta()
+        || esChoferQueLibera()
+        // Cualquier dispositivo puede marcar como expirada una solicitud vencida
+        || (solicitudExpirada()
+            && request.resource.data.estado == 'expirada'
+            && clavesCambiadas().hasOnly(['estado', 'expiradaEn']))
+        || isStaff()
+      );
+
+      allow delete: if signedIn() && (
+        resource.data.clienteUid == myUid()
+        || solicitudExpirada()
+        || isStaff()
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // contraofertas/{id} — ofertas de choferes
+    // -------------------------------------------------------------------------
+    match /contraofertas/{ofertaId} {
+      // Precio, nombre y placa del chofer: visibles para usuarios con sesión
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && myRol() == 'chofer'
+        && request.resource.data.choferUid == myUid()
+        && request.resource.data.precio is number
+        && request.resource.data.precio >= 2
+        && exists(/databases/$(database)/documents/solicitudes/$(request.resource.data.solicitudId));
+
+      allow update: if isStaff();
+      allow delete: if (signedIn() && resource.data.choferUid == myUid()) || isStaff();
+    }
+
+    // -------------------------------------------------------------------------
+    // chats/{chatId} — viajes en curso (participantes: clienteUid y choferUid)
+    // -------------------------------------------------------------------------
+    function participanteViaje(data) {
+      return signedIn() && (data.clienteUid == myUid() || data.choferUid == myUid());
+    }
+
+    match /chats/{chatId} {
+      allow read: if participanteViaje(resource.data) || isStaff();
+
+      // Se crea en la MISMA transacción que acepta la solicitud: debe coincidir con ella
+      allow create: if participanteViaje(request.resource.data)
+        && request.resource.data.estado == 'en_curso'
+        && getAfter(/databases/$(database)/documents/solicitudes/$(request.resource.data.solicitudId))
+             .data.get('choferUid', null) == request.resource.data.choferUid
+        && getAfter(/databases/$(database)/documents/solicitudes/$(request.resource.data.solicitudId))
+             .data.clienteUid == request.resource.data.clienteUid;
+
+      // GPS, llegada, recogida, ajuste de tarifa, cancelación, finalización y calificación
+      allow update: if isStaff() || (
+        participanteViaje(resource.data)
+        && request.resource.data.clienteUid == resource.data.clienteUid
+        && request.resource.data.choferUid == resource.data.choferUid
+        && !clavesCambiadas().hasAny(['solicitudId', 'pinSeguridad'])
+      );
+
+      allow delete: if isSuperAdmin();
+
+      match /mensajes/{msgId} {
+        allow read: if isStaff()
+          || participanteViaje(get(/databases/$(database)/documents/chats/$(chatId)).data);
+
+        // getAfter: el primer mensaje del sistema se crea en la misma transacción que el chat
+        allow create: if participanteViaje(getAfter(/databases/$(database)/documents/chats/$(chatId)).data)
+          && request.resource.data.get('senderUid', myUid()) == myUid();
+
+        // Solo marcar como leído
+        allow update: if participanteViaje(get(/databases/$(database)/documents/chats/$(chatId)).data)
+          && clavesCambiadas().hasOnly(['leido']);
+
+        allow delete: if isStaff();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // chats_tienda/{chatId} — conversación cliente ↔ tienda
+    // -------------------------------------------------------------------------
+    function participanteTienda(data) {
+      return signedIn() && (data.clienteUid == myUid() || data.tiendaUid == myUid());
+    }
+
+    match /chats_tienda/{chatId} {
+      allow read: if participanteTienda(resource.data) || isStaff();
+
+      allow create: if participanteTienda(request.resource.data)
+        && request.resource.data.clienteUid != request.resource.data.tiendaUid;
+
+      allow update: if isStaff() || (
+        participanteTienda(resource.data)
+        && request.resource.data.clienteUid == resource.data.clienteUid
+        && request.resource.data.tiendaUid == resource.data.tiendaUid
+      );
+
+      allow delete: if isStaff();
+
+      match /mensajes/{msgId} {
+        allow read: if isStaff()
+          || participanteTienda(get(/databases/$(database)/documents/chats_tienda/$(chatId)).data);
+
+        allow create: if participanteTienda(getAfter(/databases/$(database)/documents/chats_tienda/$(chatId)).data)
+          && request.resource.data.get('senderUid', myUid()) == myUid();
+
+        allow update: if participanteTienda(get(/databases/$(database)/documents/chats_tienda/$(chatId)).data)
+          && clavesCambiadas().hasOnly(['leido']);
+
+        allow delete: if isStaff();
+      }
+    }
+
+    // chats_mural: la ruta app/chat/mural/[id] no se usa en la app (nadie crea estos chats).
+    // Cerrado para todos excepto el staff hasta que exista un flujo real.
+    match /chats_mural/{chatId} {
+      allow read, write: if isStaff();
+      match /mensajes/{msgId} {
+        allow read, write: if isStaff();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // productos/{productoId} — catálogo público
+    // -------------------------------------------------------------------------
+    function flashGratisValido() {
+      // Batch de tienda.tsx: producto.flash = true + usuarios/{yo}.flashGratisMes - 1
+      let antes = get(userPath(myUid())).data.get('flashGratisMes', 0);
+      let despues = getAfter(userPath(myUid())).data.get('flashGratisMes', 0);
+      return request.resource.data.flash == true
+        && request.resource.data.flashExpiraEn is number
+        && request.resource.data.flashExpiraEn <= ahoraMs() + 25 * 60 * 60 * 1000
+        && antes is number && antes > 0
+        && despues == antes - 1;
+    }
+
+    match /productos/{productoId} {
+      allow read: if true;
+
+      allow create: if signedIn()
+        && myRol() == 'tienda'
+        && request.resource.data.tiendaUid == myUid()
+        && request.resource.data.get('flash', false) == false
+        && request.resource.data.get('tiendaPlan', 'plata') == myUserData().get('plan', 'plata')
+        && !request.resource.data.keys().hasAny(['estadoPromocion'])
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && request.resource.data.nombre.size() <= 120;
+
+      allow update: if isStaff() || (
+        signedIn()
+        && resource.data.tiendaUid == myUid()
+        && request.resource.data.tiendaUid == myUid()
+        && !clavesCambiadas().hasAny(['tiendaPlan', 'estadoPromocion'])
+        && (
+          !clavesCambiadas().hasAny(['flash', 'flashExpiraEn'])
+          || request.resource.data.get('flash', false) == false
+          || flashGratisValido()
+        )
+      );
+
+      allow delete: if isStaff() || (signedIn() && resource.data.tiendaUid == myUid());
+    }
+
+    // -------------------------------------------------------------------------
+    // mural/{pubId} — avisos de la comunidad + solicitudes Flash pagadas (con voucher)
+    // -------------------------------------------------------------------------
+    match /mural/{pubId} {
+      // Avisos de comunidad: públicos. Solicitudes Flash (voucher, titular, operación):
+      // solo su autor y el staff.
+      allow read: if resource.data.tipo == 'comunidad'
+        || (signedIn() && resource.data.get('autorUid', '') == myUid())
+        || isStaff();
+
+      allow create: if signedIn() && (
+        (
+          request.resource.data.tipo == 'comunidad'
+          && request.resource.data.creadorUid == myUid()
+          && request.resource.data.estado == 'abierta'
+          && request.resource.data.descripcion is string
+          && request.resource.data.descripcion.size() > 0
+          && request.resource.data.descripcion.size() <= 1000
+          && request.resource.data.expiraEn is number
+          && request.resource.data.expiraEn <= ahoraMs() + 49 * 60 * 60 * 1000
+        )
+        || (
+          request.resource.data.tipo == 'flash'
+          && request.resource.data.autorUid == myUid()
+          && request.resource.data.estado == 'pendiente'
+          && get(/databases/$(database)/documents/productos/$(request.resource.data.productoId))
+               .data.tiendaUid == myUid()
+        )
+      );
+
+      // Aprobar/rechazar Flash y moderar: staff. El autor de un aviso solo edita su texto/foto.
+      allow update: if staffPuede('aprobarFlash') || staffPuede('moderarMural') || (
+        signedIn()
+        && resource.data.get('tipo', '') == 'comunidad'
+        && resource.data.creadorUid == myUid()
+        && !clavesCambiadas().hasAny(['tipo', 'creadorUid', 'estado', 'expiraEn'])
+      );
+
+      allow delete: if staffPuede('moderarMural') || (
+        signedIn()
+        && resource.data.get('tipo', '') == 'comunidad'
+        && resource.data.creadorUid == myUid()
+      );
+
+      match /comentarios/{comentarioId} {
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.resource.data.autorUid == myUid()
+          && request.resource.data.texto is string
+          && request.resource.data.texto.size() > 0
+          && request.resource.data.texto.size() <= 500
+          && exists(/databases/$(database)/documents/mural/$(pubId));
+
+        allow update: if false;
+
+        // Autor del comentario, staff, o el dueño del aviso (al borrar su aviso se borran
+        // también sus comentarios; ver eliminarPublicacion en app/(tabs)/mural.tsx)
+        allow delete: if staffPuede('moderarMural')
+          || (signedIn() && resource.data.autorUid == myUid())
+          || (signedIn()
+              && get(/databases/$(database)/documents/mural/$(pubId)).data.get('creadorUid', '') == myUid());
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // reservas/{reservaId} — pedidos a tiendas
+    // -------------------------------------------------------------------------
+    match /reservas/{reservaId} {
+      allow read: if isStaff() || (
+        signedIn()
+        && (resource.data.clienteUid == myUid() || resource.data.tiendaUid == myUid())
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.clienteUid == myUid()
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.cantidad is number
+        && request.resource.data.cantidad > 0
+        && request.resource.data.cantidad <= 100
+        && get(/databases/$(database)/documents/productos/$(request.resource.data.productoId))
+             .data.tiendaUid == request.resource.data.tiendaUid;
+
+      allow update: if isStaff() || (
+        // La tienda confirma, rechaza o marca como entregado
+        signedIn()
+        && resource.data.tiendaUid == myUid()
+        && clavesCambiadas().hasOnly(['estado', 'actualizadoEn'])
+        && request.resource.data.estado in ['confirmada', 'rechazada', 'entregada']
+      ) || (
+        // El cliente solo puede cancelar mientras siga pendiente
+        signedIn()
+        && resource.data.clienteUid == myUid()
+        && resource.data.estado == 'pendiente'
+        && clavesCambiadas().hasOnly(['estado', 'actualizadoEn'])
+        && request.resource.data.estado == 'cancelada'
+      );
+
+      allow delete: if isStaff();
+    }
+
+    // -------------------------------------------------------------------------
+    // solicitudes_membresia/{id} — comprobantes de pago (solo el admin aprueba)
+    // -------------------------------------------------------------------------
+    match /solicitudes_membresia/{solId} {
+      allow read: if isStaff() || (signedIn() && resource.data.uid == myUid());
+
+      allow create: if signedIn()
+        && request.resource.data.uid == myUid()
+        && request.resource.data.estado == 'pendiente'
+        && !request.resource.data.keys().hasAny(['revisadoPor', 'aprobadoEn', 'aprobadoPor']);
+
+      allow update, delete: if staffPuede('aprobarMembresias');
+    }
+
+    // Colección antigua de app/planes.tsx (ya redirige a Perfil): solo lectura del staff
+    match /pagos_verificacion/{id} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // reportes/{id} — moderación (solo el staff resuelve)
+    // -------------------------------------------------------------------------
+    match /reportes/{reporteId} {
+      allow read: if isStaff() || (signedIn() && resource.data.reportanteUid == myUid());
+
+      allow create: if signedIn()
+        && request.resource.data.reportanteUid == myUid()
+        && request.resource.data.estado == 'pendiente';
+
+      allow update, delete: if isStaff();
+    }
+
+    // -------------------------------------------------------------------------
+    // soporte_supervisor/{id} — consultas al supervisor (también desde invitados)
+    // -------------------------------------------------------------------------
+    match /soporte_supervisor/{msgId} {
+      allow create: if request.resource.data.atendido == false
+        && request.resource.data.mensaje is string
+        && request.resource.data.mensaje.size() > 0
+        && request.resource.data.mensaje.size() <= 1000
+        && (
+          (signedIn() && request.resource.data.uid == myUid())
+          || (!signedIn() && request.resource.data.uid == '')
+        );
+
+      allow read, update, delete: if isStaff();
+    }
+
+    // -------------------------------------------------------------------------
+    // Parámetros globales: QR Yape, video promo, versión mínima (solo Super Admin)
+    // -------------------------------------------------------------------------
+    match /configuracion/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // encuestas/{id} — el Super Admin las crea; cada usuario vota/responde UNA vez
+    // -------------------------------------------------------------------------
+    function esVotoPropio() {
+      let cambios = clavesCambiadas();
+      let votos = resource.data.get('votos', {});
+      let respuestas = resource.data.get('respuestas', {});
+      return signedIn()
+        && resource.data.get('activa', false) == true
+        && (
+          (
+            cambios.hasOnly(['votos'])
+            && !(myUid() in votos)
+            && request.resource.data.votos.diff(votos).affectedKeys().hasOnly([myUid()])
+            && request.resource.data.votos[myUid()] in resource.data.get('opciones', [])
+          )
+          || (
+            cambios.hasOnly(['respuestas'])
+            && !(myUid() in respuestas)
+            && request.resource.data.respuestas.diff(respuestas).affectedKeys().hasOnly([myUid()])
+            && request.resource.data.respuestas[myUid()] is string
+            && request.resource.data.respuestas[myUid()].size() <= 500
+          )
+        );
+    }
+
+    match /encuestas/{encId} {
+      allow read: if true;
+      allow create, delete: if isSuperAdmin();
+      allow update: if isStaff() || esVotoPropio();
+    }
+
+    // -------------------------------------------------------------------------
+    // metricas_diarias/{fecha} — contadores (también invitados); solo el staff los lee
+    // -------------------------------------------------------------------------
+    match /metricas_diarias/{fecha} {
+      allow read: if isStaff();
+
+      allow create: if request.resource.data.fecha == fecha
+        && request.resource.data.keys().size() <= 6;
+
+      allow update: if request.resource.data.fecha == fecha
+        && request.resource.data.diff(resource.data).removedKeys().size() == 0
+        && request.resource.data.diff(resource.data).affectedKeys().size() <= 5;
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Cualquier otra colección: denegada
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
