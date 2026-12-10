@@ -41,6 +41,7 @@ import {
   Users,
 } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { useRouter } from 'expo-router';
 import { auth, db } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -234,6 +235,14 @@ export default function MuralScreen() {
   const [comentarios, setComentarios] = useState<ComentarioMural[]>([]);
   const [nuevoComentario, setNuevoComentario] = useState('');
   const [enviandoComentario, setEnviandoComentario] = useState(false);
+  const [publicando, setPublicando] = useState(false);
+  const router = useRouter();
+
+  // Modo Mirón: leer es libre; publicar o comentar pide entrar con cuenta
+  const pedirCuenta = (accion: string) => {
+    mostrarAlerta('Entra con tu cuenta', `Para ${accion} necesitas entrar o crear tu cuenta.`);
+    router.push('/(auth)/login' as any);
+  };
 
   const esModerador = Boolean(
     storeUser?.esSuperAdmin === true ||
@@ -359,8 +368,10 @@ export default function MuralScreen() {
   };
 
   const publicarEnMural = async () => {
+    if (publicando) return; // evita avisos duplicados por doble toque o internet lento
     if (!uid) {
-      mostrarAlerta('Sesión requerida', 'Inicia sesión para publicar en el Mural.');
+      setModalNuevo(false);
+      pedirCuenta('publicar en el Mural');
       return;
     }
 
@@ -386,14 +397,10 @@ export default function MuralScreen() {
     const horas = duracionDias * 24;
     const numCupos = categoriaNueva === 'chambas' ? Math.max(1, Number(cuposChamba) || 1) : null;
 
+    setPublicando(true);
     try {
       const nombreCreador = perfil?.nombreTienda || perfil?.nombre || storeUser?.nombre || 'Vecino';
-      setModalNuevo(false);
-      setDescNueva('');
-      setFotoUri(null);
-      setVista(categoriaNueva);
-
-      await addDoc(collection(db, 'mural'), {
+      const escritura = addDoc(collection(db, 'mural'), {
         tipo: 'comunidad',
         categoria: categoriaNueva,
         creadorUid: uid,
@@ -406,12 +413,32 @@ export default function MuralScreen() {
         expiraEn: Date.now() + horas * 60 * 60 * 1000,
         createdAt: serverTimestamp(),
       });
-      mostrarAlerta(
-        'Publicado',
-        `Tu aviso ya está visible en el Mural por ${duracionDias === 1 ? '24 horas (1 día)' : '48 horas (2 días)'}.`
-      );
+
+      // Con señal lenta no dejamos al vecino esperando: tras 8 s se cierra y Firestore
+      // termina de enviarlo cuando vuelva la conexión.
+      const resultado = await Promise.race([
+        escritura.then(() => 'ok' as const),
+        new Promise<'lento'>((resolve) => setTimeout(() => resolve('lento'), 8000)),
+      ]);
+
+      setModalNuevo(false);
+      setDescNueva('');
+      setFotoUri(null);
+      setVista(categoriaNueva);
+
+      if (resultado === 'ok') {
+        mostrarAlerta(
+          'Publicado',
+          `Tu aviso ya está visible en el Mural por ${duracionDias === 1 ? '24 horas (1 día)' : '48 horas (2 días)'}.`
+        );
+      } else {
+        mostrarAlerta('Enviando aviso', 'Tu señal está lenta. Tu aviso se publicará apenas mejore la conexión.');
+        escritura.catch(() => mostrarAlerta('Error', 'No se pudo publicar tu aviso.'));
+      }
     } catch (e: any) {
       mostrarAlerta('Error', e?.message ?? 'No se pudo publicar.');
+    } finally {
+      setPublicando(false);
     }
   };
 
@@ -442,7 +469,11 @@ export default function MuralScreen() {
   };
 
   const publicarComentario = async () => {
-    if (!uid || !pubComentarios || enviandoComentario) return;
+    if (!uid) {
+      pedirCuenta('comentar');
+      return;
+    }
+    if (!pubComentarios || enviandoComentario) return;
     const textoLimpio = nuevoComentario.trim();
     if (!textoLimpio) return;
 
@@ -561,6 +592,10 @@ export default function MuralScreen() {
         ) : (
           <Pressable
             onPress={() => {
+              if (!uid) {
+                pedirCuenta('publicar un aviso');
+                return;
+              }
               setCategoriaNueva(vista);
               setModalNuevo(true);
             }}
@@ -934,17 +969,25 @@ export default function MuralScreen() {
 
             <Pressable
               onPress={publicarEnMural}
-              disabled={subiendoFoto}
+              disabled={subiendoFoto || publicando}
               style={{
-                backgroundColor: '#059669',
+                backgroundColor: subiendoFoto || publicando ? '#6ee7b7' : '#059669',
                 paddingVertical: 15,
                 borderRadius: 16,
                 alignItems: 'center',
+                justifyContent: 'center',
+                flexDirection: 'row',
+                gap: 8,
                 marginTop: 16,
               }}
             >
+              {publicando ? <ActivityIndicator color="#fff" size="small" /> : null}
               <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
-                Publicar Aviso ({duracionDias === 1 ? '24h' : '48h'})
+                {publicando
+                  ? 'Publicando...'
+                  : subiendoFoto
+                    ? 'Subiendo foto...'
+                    : `Publicar Aviso (${duracionDias === 1 ? '24h' : '48h'})`}
               </Text>
             </Pressable>
           </ScrollView>
@@ -1128,7 +1171,7 @@ export default function MuralScreen() {
                 onPress={publicarComentario}
                 disabled={enviandoComentario}
                 style={{
-                  backgroundColor: '#059669',
+                  backgroundColor: enviandoComentario ? '#6ee7b7' : '#059669',
                   width: 46,
                   height: 46,
                   borderRadius: 23,
@@ -1137,7 +1180,11 @@ export default function MuralScreen() {
                   elevation: 2,
                 }}
               >
-                <Send color="#fff" size={18} />
+                {enviandoComentario ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Send color="#fff" size={18} />
+                )}
               </Pressable>
             </View>
           </View>

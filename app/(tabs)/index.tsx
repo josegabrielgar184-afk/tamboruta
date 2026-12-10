@@ -31,6 +31,8 @@ import {
   serverTimestamp,
   updateDoc,
   deleteDoc,
+  orderBy,
+  limit,
 } from 'firebase/firestore';
 import {
   MapPin,
@@ -61,6 +63,7 @@ import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/comp
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
+import { textoPrecio } from '@/lib/productos';
 
 import type { Solicitud, Coordenada } from '@/types';
 
@@ -100,6 +103,24 @@ const DESTINOS_FRECUENTES = [
   { id: 'cp11', nombre: 'CP11', lat: -4.865, lng: -80.295, tarifa: 9 },
   { id: 'cp12', nombre: 'CP12', lat: -4.858, lng: -80.288, tarifa: 9 },
 ];
+
+// Rutas rápidas grandes del formulario (1 toque = destino + precio sugerido)
+const IDS_RUTAS_RAPIDAS = ['tg_centro', 'mercado', 'hualtaco', 'cp2', 'vallecito', 'sanjuan', 'yoque'];
+const RUTAS_RAPIDAS = IDS_RUTAS_RAPIDAS.map((id) => DESTINOS_FRECUENTES.find((d) => d.id === id)).filter(
+  (d): d is (typeof DESTINOS_FRECUENTES)[number] => Boolean(d)
+);
+const PRECIOS_RAPIDOS = [3, 5, 7, 8, 10];
+
+function tiempoRelativo(createdAt: any): string {
+  const ms = createdAt?.seconds ? createdAt.seconds * 1000 : 0;
+  if (!ms) return 'ahora';
+  const minutos = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (minutos < 1) return 'ahora';
+  if (minutos < 60) return `hace ${minutos} min`;
+  const horas = Math.round(minutos / 60);
+  if (horas < 24) return `hace ${horas} h`;
+  return `hace ${Math.round(horas / 24)} d`;
+}
 
 const MOTIVOS_CANCELACION_SOLICITUD = [
   'Tarifa muy alta',
@@ -334,6 +355,13 @@ export default function RutasScreen() {
   const [ubicandoRadar, setUbicandoRadar] = useState(false);
 
   const [ofertasFlashHome, setOfertasFlashHome] = useState<any[]>([]);
+  // Novedades reales para la portada (Tienda + Mural)
+  const [novedadesProductos, setNovedadesProductos] = useState<any[]>([]);
+  const [novedadesMural, setNovedadesMural] = useState<any[]>([]);
+  // Formulario simplificado: opciones extra plegadas y envío sin duplicados
+  const [mostrarMasOpciones, setMostrarMasOpciones] = useState(false);
+  const [enviandoSolicitud, setEnviandoSolicitud] = useState(false);
+  const enviandoSolicitudRef = useRef(false);
   const [indiceFlash, setIndiceFlash] = useState(0);
 
   const [viajeActivo, setViajeActivo] = useState<{
@@ -437,13 +465,44 @@ export default function RutasScreen() {
     return () => clearInterval(intervalFlash);
   }, []);
 
+  // Novedades de portada: últimos productos de Tienda y avisos vigentes del Mural (lectura pública)
   useEffect(() => {
-    if (ofertasFlashHome.length <= 1) return;
-    const intervalRotacion = setInterval(() => {
-      setIndiceFlash((prev) => (prev + 1) % ofertasFlashHome.length);
-    }, 5000);
-    return () => clearInterval(intervalRotacion);
-  }, [ofertasFlashHome.length]);
+    let activo = true;
+    const cargarNovedades = async () => {
+      try {
+        const snapProd = await getDocs(
+          query(collection(db, 'productos'), orderBy('createdAt', 'desc'), limit(10))
+        );
+        if (!activo) return;
+        const prods = snapProd.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((p) => p.activo !== false && p.nombre);
+        setNovedadesProductos(prods.slice(0, 6));
+      } catch {}
+      try {
+        const snapMural = await getDocs(
+          query(
+            collection(db, 'mural'),
+            where('tipo', '==', 'comunidad'),
+            where('estado', '==', 'abierta')
+          )
+        );
+        if (!activo) return;
+        const ahora = Date.now();
+        const avisos = snapMural.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((a) => typeof a.expiraEn !== 'number' || a.expiraEn > ahora)
+          .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+        setNovedadesMural(avisos.slice(0, 4));
+      } catch {}
+    };
+    cargarNovedades();
+    const intervalo = setInterval(cargarNovedades, 120000);
+    return () => {
+      activo = false;
+      clearInterval(intervalo);
+    };
+  }, []);
 
   const rolActual = (perfil?.rol || storeUser?.rol) as string | undefined;
   const esChofer = rolActual === 'chofer';
@@ -815,6 +874,7 @@ export default function RutasScreen() {
       if (typeof b.esMandado === 'boolean') setEsMandado(b.esMandado);
       if (b.modalidad === 'solo' || b.modalidad === 'compartido') setModalidadViaje(b.modalidad);
       if (b.cupos === 1 || b.cupos === 2 || b.cupos === 3) setCantidadPasajeros(b.cupos);
+      if (b.esMandado === true || b.cupos === 2 || b.cupos === 3) setMostrarMasOpciones(true);
       if (typeof b.origenLat === 'number' && typeof b.origenLng === 'number') {
         setOrigen({ latitude: b.origenLat, longitude: b.origenLng });
       }
@@ -832,15 +892,13 @@ export default function RutasScreen() {
     setEsMandado(false);
     setModalidadViaje('compartido');
     setCantidadPasajeros(1);
+    setMostrarMasOpciones(false);
     setOrigen(null);
     setDestinoCoord(null);
   };
 
   const abrirModalNuevaRuta = async () => {
-    if (!uid) {
-      router.push('/(auth)/login' as any);
-      return;
-    }
+    // Modo Mirón: cualquiera puede llenar el pedido; la cuenta se pide al enviarlo
     setModalNuevo(true);
     await cargarBorradorRuta();
     detectarUbicacion(true);
@@ -882,6 +940,14 @@ export default function RutasScreen() {
   };
 
   useEffect(() => {
+    // firestore.rules exige sesión para leer solicitudes: sin cuenta no se escucha,
+    // y al iniciar sesión se vuelve a suscribir (antes podía quedar vacía).
+    if (!uid) {
+      setSolicitudesRaw([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     const q = query(collection(db, 'solicitudes'), where('estado', '==', 'abierta'));
     const unsub = onSnapshot(
       q,
@@ -898,7 +964,7 @@ export default function RutasScreen() {
       () => setLoading(false)
     );
     return unsub;
-  }, []);
+  }, [uid]);
 
   useEffect(() => {
     solicitudesRaw.forEach((item) => {
@@ -1083,8 +1149,42 @@ export default function RutasScreen() {
   };
 
   const crearSolicitud = async () => {
+    // Evita pedidos duplicados por doble toque o internet lento
+    if (enviandoSolicitudRef.current) return;
+
+    if (!destino.trim() || destino === 'Buscando nombre del lugar...') {
+      mostrarAlerta('¿A dónde vas?', 'Toca uno de los lugares o escribe a dónde vas.');
+      return;
+    }
+    if (!(Number(precio) > 0)) {
+      mostrarAlerta('¿Cuánto pagas?', 'Toca uno de los precios (S/ 3, S/ 5, S/ 7...).');
+      return;
+    }
+
     if (!uid) {
+      // Modo Mirón: guardamos lo que eligió y pedimos entrar con su cuenta
+      await AsyncStorage.setItem(
+        'tamboruta_ultima_ruta_borrador',
+        JSON.stringify({
+          caserio: origenTexto.trim(),
+          destino: destino.trim(),
+          referencia: referencia.trim(),
+          precio: String(Number(precio)),
+          esMandado,
+          modalidad: esMandado ? 'mandado' : modalidadViaje,
+          cupos: esMandado ? 1 : cantidadPasajeros,
+          origenLat: origen?.latitude ?? null,
+          origenLng: origen?.longitude ?? null,
+          destinoLat: destinoCoord?.latitude ?? null,
+          destinoLng: destinoCoord?.longitude ?? null,
+          guardadoEn: Date.now(),
+        })
+      ).catch(() => {});
       setModalNuevo(false);
+      mostrarAlerta(
+        'Entra con tu cuenta',
+        'Guardamos tu viaje. Entra o crea tu cuenta y vuelve a tocar "Pedir mototaxi" para enviarlo.'
+      );
       router.push('/(auth)/login' as any);
       return;
     }
@@ -1093,78 +1193,80 @@ export default function RutasScreen() {
       mostrarAlerta('Cuenta bloqueada', 'Tienes una suspensión por cancelaciones reiteradas.');
       return;
     }
-    if (!destino.trim() || destino === 'Buscando nombre del lugar...' || !precio) {
-      mostrarAlerta('Faltan datos', 'Escribe a dónde vas o márcalo en el mapa.');
-      return;
-    }
 
-    const destinoTextoLimpio = destino.trim();
-    const origenTextoLimpio = origenTexto.trim();
-    const referenciaLimpia = referencia.trim();
-    const precioNum = Number(precio);
-    const origenFinal = origen || {
-      latitude: ZONA_DEFAULT.latitude,
-      longitude: ZONA_DEFAULT.longitude,
-    };
+    enviandoSolicitudRef.current = true;
+    setEnviandoSolicitud(true);
+    try {
+      const destinoTextoLimpio = destino.trim();
+      const origenTextoLimpio = origenTexto.trim();
+      const referenciaLimpia = referencia.trim();
+      const precioNum = Number(precio);
+      const origenFinal = origen || {
+        latitude: ZONA_DEFAULT.latitude,
+        longitude: ZONA_DEFAULT.longitude,
+      };
 
-    let destinoFinal = destinoCoord;
+      let destinoFinal = destinoCoord;
+      if (!destinoFinal) {
+        destinoFinal = await geocodificarTextoDestino(destinoTextoLimpio);
+      }
 
-    setModalNuevo(false);
-    setAvisoEnvioRuta(
-      `✓ Solicitud enviada a ${destinoTextoLimpio} · Alertando a choferes de ${
-        origenTextoLimpio || perfil?.caserio || 'CP3'
-      }...`
-    );
-    setTimeout(() => setAvisoEnvioRuta(null), 6000);
+      setModalNuevo(false);
+      setAvisoEnvioRuta(
+        `✓ Pedido enviado a ${destinoTextoLimpio} · Avisando a los choferes de ${
+          origenTextoLimpio || perfil?.caserio || 'CP3'
+        }...`
+      );
+      setTimeout(() => setAvisoEnvioRuta(null), 6000);
 
-    if (!destinoFinal) {
-      destinoFinal = await geocodificarTextoDestino(destinoTextoLimpio);
-    }
+      await AsyncStorage.setItem(
+        'tamboruta_ultima_ruta_borrador',
+        JSON.stringify({
+          caserio: origenTextoLimpio || perfil?.caserio || storeUser?.caserio || 'CP3',
+          destino: destinoTextoLimpio,
+          referencia: referenciaLimpia,
+          precio: String(precioNum),
+          esMandado,
+          modalidad: esMandado ? 'mandado' : modalidadViaje,
+          cupos: esMandado ? 1 : cantidadPasajeros,
+          origenLat: origenFinal.latitude,
+          origenLng: origenFinal.longitude,
+          destinoLat: destinoFinal?.latitude ?? null,
+          destinoLng: destinoFinal?.longitude ?? null,
+          guardadoEn: Date.now(),
+        })
+      ).catch(() => {});
 
-    await AsyncStorage.setItem(
-      'tamboruta_ultima_ruta_borrador',
-      JSON.stringify({
+      addDoc(collection(db, 'solicitudes'), {
+        clienteUid: uid,
+        clienteNombre: perfil?.nombre || storeUser?.nombre || 'Pasajero',
         caserio: origenTextoLimpio || perfil?.caserio || storeUser?.caserio || 'CP3',
+        origen: origenFinal,
+        origenCoords: { latitude: origenFinal.latitude, longitude: origenFinal.longitude },
+        origenLat: origenFinal.latitude,
+        origenLng: origenFinal.longitude,
         destino: destinoTextoLimpio,
+        destinoCoords: destinoFinal
+          ? { latitude: destinoFinal.latitude, longitude: destinoFinal.longitude }
+          : null,
+        destinoLat: destinoFinal?.latitude ?? null,
+        destinoLng: destinoFinal?.longitude ?? null,
         referencia: referenciaLimpia,
-        precio: String(precioNum),
         esMandado,
         modalidad: esMandado ? 'mandado' : modalidadViaje,
         cupos: esMandado ? 1 : cantidadPasajeros,
-        origenLat: origenFinal.latitude,
-        origenLng: origenFinal.longitude,
-        destinoLat: destinoFinal?.latitude ?? null,
-        destinoLng: destinoFinal?.longitude ?? null,
-        guardadoEn: Date.now(),
-      })
-    ).catch(() => {});
-
-    addDoc(collection(db, 'solicitudes'), {
-      clienteUid: uid,
-      clienteNombre: perfil?.nombre || storeUser?.nombre || 'Pasajero',
-      caserio: origenTextoLimpio || perfil?.caserio || storeUser?.caserio || 'CP3',
-      origen: origenFinal,
-      origenCoords: { latitude: origenFinal.latitude, longitude: origenFinal.longitude },
-      origenLat: origenFinal.latitude,
-      origenLng: origenFinal.longitude,
-      destino: destinoTextoLimpio,
-      destinoCoords: destinoFinal
-        ? { latitude: destinoFinal.latitude, longitude: destinoFinal.longitude }
-        : null,
-      destinoLat: destinoFinal?.latitude ?? null,
-      destinoLng: destinoFinal?.longitude ?? null,
-      referencia: referenciaLimpia,
-      esMandado,
-      modalidad: esMandado ? 'mandado' : modalidadViaje,
-      cupos: esMandado ? 1 : cantidadPasajeros,
-      precio: precioNum,
-      precioOferta: precioNum,
-      estado: 'abierta',
-      creadoTimestamp: Date.now(),
-      createdAt: serverTimestamp(),
-    }).catch(() => {
-      mostrarAlerta('Aviso', 'Tu solicitud se enviará en cuanto tengas conexión.');
-    });
+        precio: precioNum,
+        precioOferta: precioNum,
+        estado: 'abierta',
+        creadoTimestamp: Date.now(),
+        createdAt: serverTimestamp(),
+      }).catch(() => {
+        mostrarAlerta('Aviso', 'Tu solicitud se enviará en cuanto tengas conexión.');
+      });
+    } finally {
+      enviandoSolicitudRef.current = false;
+      setEnviandoSolicitud(false);
+    }
   };
 
   const eliminarSolicitud = (solId: string) => {
@@ -1434,6 +1536,13 @@ export default function RutasScreen() {
     }
   };
 
+  // Ofertas Flash primero, luego los productos más nuevos (sin repetir)
+  const idsFlashHome = new Set(ofertasFlashHome.map((p) => p.id));
+  const tarjetasProductos = [
+    ...ofertasFlashHome.map((p) => ({ ...p, flash: true })),
+    ...novedadesProductos.filter((p) => !idsFlashHome.has(p.id)),
+  ].slice(0, 6);
+
   const solicitudesFiltradas = solicitudes.filter((item) => {
     const s = item as any;
     if (filtroLista === 'compartidos') return s.modalidad === 'compartido';
@@ -1508,16 +1617,57 @@ export default function RutasScreen() {
         </View>
       )}
 
-      {!esChofer && ofertasFlashHome.length > 0 && (
-        <Pressable
-          onPress={() => router.push('/(tabs)/tienda' as any)}
-          style={styles.flashHomeBanner}
-        >
-          <Zap color="#111827" size={16} fill="#111827" />
-          <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827', flex: 1 }} numberOfLines={1}>
-            ⚡ {ofertasFlashHome.length} Oferta(s) Flash hoy: {ofertasFlashHome[indiceFlash]?.nombre || ofertasFlashHome[0]?.nombre} — Ver en Tienda
-          </Text>
-        </Pressable>
+      {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
+        <View style={{ marginBottom: 10 }}>
+          <Text style={styles.novedadesTitulo}>🔥 Novedades en tu zona</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}
+          >
+            {tarjetasProductos.map((p) => (
+              <Pressable
+                key={`p-${p.id}`}
+                onPress={() =>
+                  router.push(
+                    (p.tiendaUid ? `/tienda/${p.tiendaUid}` : '/(tabs)/tienda') as any
+                  )
+                }
+                style={[styles.novedadCard, p.flash && styles.novedadCardFlash]}
+              >
+                <Text style={styles.novedadEtiqueta}>{p.flash ? '⚡ OFERTA' : '🛒 NUEVO'}</Text>
+                <Text style={styles.novedadTitulo} numberOfLines={2}>
+                  {p.nombre}
+                </Text>
+                <Text style={styles.novedadPrecio}>{textoPrecio(p.precio)}</Text>
+                <Text style={styles.novedadSub} numberOfLines={1}>
+                  {p.tiendaNombre || 'Tienda local'}
+                </Text>
+              </Pressable>
+            ))}
+            {novedadesMural.map((a) => (
+              <Pressable
+                key={`m-${a.id}`}
+                onPress={() => router.push('/(tabs)/mural' as any)}
+                style={[styles.novedadCard, styles.novedadCardMural]}
+              >
+                <Text style={styles.novedadEtiqueta}>
+                  {a.categoria === 'chambas'
+                    ? '💼 CHAMBA'
+                    : a.categoria === 'perdidos'
+                      ? '🔍 PERDIDO'
+                      : '📢 AVISO'}
+                </Text>
+                <Text style={styles.novedadTitulo} numberOfLines={3}>
+                  {a.descripcion}
+                </Text>
+                <Text style={styles.novedadSub} numberOfLines={1}>
+                  {a.creadorNombre || 'Vecino'} · {tiempoRelativo(a.createdAt)}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
       )}
 
       {esChofer && (
@@ -1777,9 +1927,11 @@ export default function RutasScreen() {
           ) : (
             <View style={{ alignItems: 'center', marginTop: 30 }}>
               <Text style={{ color: '#9ca3af', fontSize: 14 }}>
-                {filtroLista === 'mias'
-                  ? 'Aún no tienes pedidos. Toca "Pedir mototaxi" para empezar.'
-                  : 'No hay solicitudes abiertas ahora.'}
+                {!uid
+                  ? 'Toca "Pedir mototaxi" para pedir tu moto. Para ver los pedidos de la zona, entra con tu cuenta.'
+                  : filtroLista === 'mias'
+                    ? 'Aún no tienes pedidos. Toca "Pedir mototaxi" para empezar.'
+                    : 'No hay solicitudes abiertas ahora.'}
               </Text>
             </View>
           )
@@ -2172,361 +2324,403 @@ export default function RutasScreen() {
                 </View>
               </View>
 
-              <View
-                style={{
-                  backgroundColor: '#ecfdf5',
-                  borderRadius: 16,
-                  padding: 14,
-                  borderWidth: 1,
-                  borderColor: '#a7f3d0',
-                  marginBottom: 14,
-                }}
-              >
-                <Text style={{ fontSize: 14, fontWeight: '800', color: '#065f46', marginBottom: 8 }}>
-                  1. ¿Dónde estás? (Punto de recojo)
-                </Text>
-
-                <Pressable
-                  onPress={() => detectarUbicacion(false)}
-                  disabled={ubicando}
-                  style={{
-                    backgroundColor: origen ? '#059669' : '#111827',
-                    paddingVertical: 13,
-                    paddingHorizontal: 14,
-                    borderRadius: 12,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    marginBottom: 8,
-                  }}
-                >
-                  {ubicando ? (
-                    <ActivityIndicator color="#fff" size="small" />
-                  ) : (
-                    <MapPin color="#fff" size={18} />
-                  )}
-                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
-                    {ubicando
-                      ? 'Detectando tu GPS...'
-                      : origen
-                        ? '✓ GPS enviado (Tocar para actualizar)'
-                        : 'Enviar mi ubicación actual (GPS)'}
-                  </Text>
-                </Pressable>
-
-                <TextInput
-                  value={origenTexto}
-                  onChangeText={setOrigenTexto}
-                  placeholder="Tu sector o caserío (Ej: San Martín CP3)"
-                  style={[styles.input, { backgroundColor: '#fff' }]}
-                />
-                <TextInput
-                  value={referencia}
-                  onChangeText={setReferencia}
-                  placeholder="Referencia exacta (Ej: Frente al colegio / portón azul)"
-                  style={[styles.input, { backgroundColor: '#fff', marginTop: 6 }]}
-                />
-              </View>
-
-              <View
-                style={{
-                  backgroundColor: '#f9fafb',
-                  borderRadius: 16,
-                  padding: 14,
-                  borderWidth: 1,
-                  borderColor: '#e5e7eb',
-                  marginBottom: 12,
-                }}
-              >
-                <Text style={{ fontSize: 14, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
-                  2. ¿A dónde vas?
-                </Text>
-
-                <TextInput
-                  value={destino}
-                  onChangeText={setDestino}
-                  placeholder="Escribe el lugar, calle o referencia..."
-                  style={[styles.input, { backgroundColor: '#fff', marginBottom: 8 }]}
-                />
-
-                <Pressable
-                  onPress={() => setModalMapaDestino(true)}
-                  style={{
-                    backgroundColor: destinoCoord ? '#dcfce7' : '#e0f2fe',
-                    paddingVertical: 13,
-                    paddingHorizontal: 14,
-                    borderRadius: 12,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    borderWidth: 1,
-                    borderColor: destinoCoord ? '#86efac' : '#bae6fd',
-                    marginBottom: 10,
-                  }}
-                >
-                  <Navigation color={destinoCoord ? '#15803d' : '#0369a1'} size={18} />
-                  <Text
-                    style={{
-                      color: destinoCoord ? '#15803d' : '#0369a1',
-                      fontWeight: '800',
-                      fontSize: 14,
-                    }}
-                  >
-                    {destinoCoord
-                      ? '✓ Ruta trazada en mapa (Ver o cambiar)'
-                      : '🗺️ Marcar destino y ver ruta en mapa'}
-                  </Text>
-                </Pressable>
-
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#6b7280', marginBottom: 6 }}>
-                  Rutas frecuentes (CP3 - Tambogrande y Anexos):
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  keyboardShouldPersistTaps="always"
-                >
-                  {DESTINOS_FRECUENTES.map((item) => {
-                    const activo = destino === item.nombre;
-                    return (
-                      <Pressable
-                        key={item.id}
-                        onPress={() => seleccionarDestinoFrecuente(item)}
+              {/* 1. ¿A dónde vas? — rutas rápidas grandes: 1 toque = destino + precio */}
+              <Text style={styles.pasoTitulo}>¿A dónde vas?</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {RUTAS_RAPIDAS.map((item) => {
+                  const activo = destino === item.nombre;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => seleccionarDestinoFrecuente(item)}
+                      style={{
+                        width: '47%',
+                        flexGrow: 1,
+                        backgroundColor: activo ? '#059669' : '#f0fdf4',
+                        borderWidth: 2,
+                        borderColor: activo ? '#059669' : '#bbf7d0',
+                        borderRadius: 16,
+                        paddingVertical: 14,
+                        paddingHorizontal: 8,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text
+                        numberOfLines={2}
                         style={{
-                          backgroundColor: activo ? '#059669' : '#fff',
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          borderRadius: 12,
-                          marginRight: 8,
-                          borderWidth: 1,
-                          borderColor: activo ? '#059669' : '#d1d5db',
+                          fontSize: 15,
+                          fontWeight: '900',
+                          color: activo ? '#fff' : '#065f46',
+                          textAlign: 'center',
                         }}
                       >
-                        <Text
-                          style={{
-                            color: activo ? '#fff' : '#111827',
-                            fontWeight: '700',
-                            fontSize: 12,
-                          }}
-                        >
-                          {item.nombre} · S/ {item.tarifa}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-
-                {distanciaKm !== null && (
-                  <Text
-                    style={{ color: '#059669', fontWeight: '700', fontSize: 12, marginTop: 8 }}
-                  >
-                    Distancia estimada: {formatearDistancia(distanciaKm)}
-                  </Text>
-                )}
+                        {item.nombre}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          fontWeight: '900',
+                          color: activo ? '#d1fae5' : '#059669',
+                          marginTop: 2,
+                        }}
+                      >
+                        S/ {item.tarifa}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
 
-              {!esMandado && (
-                <View
+              <TextInput
+                value={destino}
+                onChangeText={setDestino}
+                placeholder="¿Otro lugar? Escríbelo aquí"
+                style={[styles.input, { marginBottom: 8 }]}
+              />
+              <Pressable
+                onPress={() => setModalMapaDestino(true)}
+                style={{
+                  backgroundColor: destinoCoord ? '#dcfce7' : '#e0f2fe',
+                  paddingVertical: 10,
+                  borderRadius: 12,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  marginBottom: 4,
+                }}
+              >
+                <Navigation color={destinoCoord ? '#15803d' : '#0369a1'} size={16} />
+                <Text
                   style={{
-                    backgroundColor: '#f9fafb',
-                    borderRadius: 14,
-                    padding: 12,
-                    borderWidth: 1,
-                    borderColor: '#e5e7eb',
-                    marginBottom: 10,
+                    color: destinoCoord ? '#15803d' : '#0369a1',
+                    fontWeight: '800',
+                    fontSize: 13,
                   }}
                 >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-                    <Users color="#059669" size={16} />
-                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#111827' }}>
-                      Modalidad del viaje y asientos
-                    </Text>
-                  </View>
+                  {destinoCoord ? '✓ Lugar marcado en el mapa' : '🗺️ Marcar en el mapa'}
+                </Text>
+              </Pressable>
+              {distanciaKm !== null && (
+                <Text style={{ color: '#059669', fontWeight: '700', fontSize: 12, marginTop: 4 }}>
+                  Distancia aproximada: {formatearDistancia(distanciaKm)}
+                </Text>
+              )}
 
-                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+              {/* 2. ¿Dónde te recogemos? */}
+              <Text style={styles.pasoTitulo}>¿Dónde te recogemos?</Text>
+              <Pressable
+                onPress={() => detectarUbicacion(false)}
+                disabled={ubicando}
+                style={{
+                  backgroundColor: origen ? '#059669' : '#111827',
+                  paddingVertical: 15,
+                  borderRadius: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  marginBottom: 4,
+                }}
+              >
+                {ubicando ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <MapPin color="#fff" size={20} />
+                )}
+                <Text style={{ color: '#fff', fontWeight: '900', fontSize: 16 }}>
+                  {ubicando
+                    ? 'Buscando dónde estás...'
+                    : origen
+                      ? '📍 Ya tenemos tu ubicación'
+                      : '📍 Usar mi ubicación'}
+                </Text>
+              </Pressable>
+              {origen && !ubicando ? (
+                <Text style={{ fontSize: 11, color: '#6b7280', textAlign: 'center', marginBottom: 6 }}>
+                  Si te moviste, toca el botón para actualizarla
+                </Text>
+              ) : null}
+              <TextInput
+                value={origenTexto}
+                onChangeText={setOrigenTexto}
+                placeholder="Tu sector o caserío (Ej: San Martín CP3)"
+                style={[styles.input, { marginTop: 4 }]}
+              />
+              <TextInput
+                value={referencia}
+                onChangeText={setReferencia}
+                placeholder="Referencia (Ej: frente al colegio, portón azul)"
+                style={[styles.input, { marginTop: 6 }]}
+              />
+
+              {/* 3. ¿Viajas solo o compartido? (no aplica a encargos) */}
+              {!esMandado && (
+                <>
+                  <Text style={styles.pasoTitulo}>¿Viajas solo o compartido?</Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
                     <Pressable
                       onPress={() => cambiarModalidadViaje('compartido')}
                       style={{
                         flex: 1,
-                        paddingVertical: 10,
-                        borderRadius: 10,
+                        paddingVertical: 14,
+                        borderRadius: 14,
                         backgroundColor: modalidadViaje === 'compartido' ? '#059669' : '#fff',
-                        borderWidth: 1,
+                        borderWidth: 2,
                         borderColor: modalidadViaje === 'compartido' ? '#059669' : '#d1d5db',
                         alignItems: 'center',
                       }}
                     >
                       <Text
                         style={{
-                          fontSize: 12,
-                          fontWeight: '800',
-                          color: modalidadViaje === 'compartido' ? '#fff' : '#374151',
+                          fontSize: 16,
+                          fontWeight: '900',
+                          color: modalidadViaje === 'compartido' ? '#fff' : '#111827',
                         }}
                       >
-                        👥 Viaje compartido (más barato)
+                        👥 Compartido
                       </Text>
                       <Text
                         style={{
-                          fontSize: 10,
+                          fontSize: 12,
+                          fontWeight: '700',
                           color: modalidadViaje === 'compartido' ? '#d1fae5' : '#6b7280',
                         }}
                       >
-                        Tarifa económica en ruta
+                        Más barato
                       </Text>
                     </Pressable>
-
                     <Pressable
                       onPress={() => cambiarModalidadViaje('solo')}
                       style={{
                         flex: 1,
-                        paddingVertical: 10,
-                        borderRadius: 10,
+                        paddingVertical: 14,
+                        borderRadius: 14,
                         backgroundColor: modalidadViaje === 'solo' ? '#111827' : '#fff',
-                        borderWidth: 1,
+                        borderWidth: 2,
                         borderColor: modalidadViaje === 'solo' ? '#111827' : '#d1d5db',
                         alignItems: 'center',
                       }}
                     >
                       <Text
                         style={{
-                          fontSize: 12,
-                          fontWeight: '800',
-                          color: modalidadViaje === 'solo' ? '#fff' : '#374151',
+                          fontSize: 16,
+                          fontWeight: '900',
+                          color: modalidadViaje === 'solo' ? '#fff' : '#111827',
                         }}
                       >
-                        🛵 Viaje solo (más rápido)
+                        🛵 Solo
                       </Text>
                       <Text
                         style={{
-                          fontSize: 10,
+                          fontSize: 12,
+                          fontWeight: '700',
                           color: modalidadViaje === 'solo' ? '#d1d5db' : '#6b7280',
                         }}
                       >
-                        Directo sin esperar (+S/2)
+                        Más rápido · +S/ 2
                       </Text>
                     </Pressable>
                   </View>
+                </>
+              )}
 
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#374151' }}>
-                      ¿Cuántos viajan?
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      {([1, 2, 3] as const).map((n) => (
-                        <Pressable
-                          key={n}
-                          onPress={() => setCantidadPasajeros(n)}
-                          style={{
-                            paddingHorizontal: 12,
-                            paddingVertical: 6,
-                            borderRadius: 8,
-                            backgroundColor: cantidadPasajeros === n ? '#059669' : '#fff',
-                            borderWidth: 1,
-                            borderColor: cantidadPasajeros === n ? '#059669' : '#d1d5db',
-                          }}
-                        >
-                          <Text
+              {/* 4. ¿Cuánto pagas? — precios rápidos sin escribir */}
+              <Text style={styles.pasoTitulo}>¿Cuánto pagas?</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                {PRECIOS_RAPIDOS.map((monto) => {
+                  const activo = Number(precio) === monto;
+                  return (
+                    <Pressable
+                      key={monto}
+                      onPress={() => setPrecio(String(monto))}
+                      style={{
+                        flexGrow: 1,
+                        minWidth: 56,
+                        paddingVertical: 13,
+                        borderRadius: 14,
+                        alignItems: 'center',
+                        backgroundColor: activo ? '#059669' : '#fff',
+                        borderWidth: 2,
+                        borderColor: activo ? '#059669' : '#d1d5db',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 17,
+                          fontWeight: '900',
+                          color: activo ? '#fff' : '#111827',
+                        }}
+                      >
+                        S/ {monto}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Pressable
+                  onPress={() => ajustarPrecio(-1)}
+                  style={{
+                    backgroundColor: '#f3f4f6',
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 17, fontWeight: '800', color: '#111827' }}>-1</Text>
+                </Pressable>
+                <TextInput
+                  value={precio}
+                  onChangeText={setPrecio}
+                  placeholder="Otro monto"
+                  keyboardType="numeric"
+                  style={[styles.input, { flex: 1, textAlign: 'center', fontWeight: '800' }]}
+                />
+                <Pressable
+                  onPress={() => ajustarPrecio(1)}
+                  style={{
+                    backgroundColor: '#f3f4f6',
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 17, fontWeight: '800', color: '#111827' }}>+1</Text>
+                </Pressable>
+              </View>
+
+              {/* Opcional: encargo o más pasajeros (por defecto va 1 persona) */}
+              <Pressable
+                onPress={() => setMostrarMasOpciones((v) => !v)}
+                style={{
+                  marginTop: 14,
+                  paddingVertical: 11,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                  borderColor: '#9ca3af',
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#374151' }}>
+                  {mostrarMasOpciones
+                    ? '− Ocultar opciones'
+                    : esMandado || cantidadPasajeros > 1
+                      ? `+ Opciones (${esMandado ? 'encargo' : `${cantidadPasajeros} personas`})`
+                      : '+ Enviar encargo o van más personas'}
+                </Text>
+              </Pressable>
+
+              {mostrarMasOpciones && (
+                <View
+                  style={{
+                    marginTop: 8,
+                    backgroundColor: '#f9fafb',
+                    borderRadius: 14,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: '#e5e7eb',
+                    gap: 10,
+                  }}
+                >
+                  {!esMandado && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#111827' }}>
+                        ¿Cuántos viajan?
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {([1, 2, 3] as const).map((n) => (
+                          <Pressable
+                            key={n}
+                            onPress={() => setCantidadPasajeros(n)}
                             style={{
-                              fontSize: 12,
-                              fontWeight: '800',
-                              color: cantidadPasajeros === n ? '#fff' : '#111827',
+                              paddingHorizontal: 14,
+                              paddingVertical: 8,
+                              borderRadius: 10,
+                              backgroundColor: cantidadPasajeros === n ? '#059669' : '#fff',
+                              borderWidth: 1,
+                              borderColor: cantidadPasajeros === n ? '#059669' : '#d1d5db',
                             }}
                           >
-                            {n} {n === 1 ? 'persona' : 'personas'}
-                          </Text>
-                        </Pressable>
-                      ))}
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                fontWeight: '800',
+                                color: cantidadPasajeros === n ? '#fff' : '#111827',
+                              }}
+                            >
+                              {n}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
                     </View>
-                  </View>
+                  )}
+
+                  <Pressable
+                    onPress={toggleModoMandado}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      backgroundColor: esMandado ? '#ecfdf5' : '#fff',
+                      padding: 12,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: esMandado ? '#059669' : '#e5e7eb',
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontWeight: '800', color: '#111827', fontSize: 14 }}>
+                        📦 Es un encargo (+ S/ 2)
+                      </Text>
+                      <Text style={{ color: '#6b7280', fontSize: 12 }}>
+                        Traer compras o paquetes sin que viajes
+                      </Text>
+                    </View>
+                    <Text style={{ fontWeight: '900', color: esMandado ? '#059669' : '#9ca3af' }}>
+                      {esMandado ? 'SÍ' : 'NO'}
+                    </Text>
+                  </Pressable>
                 </View>
               )}
 
-              <Pressable
-                onPress={toggleModoMandado}
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  backgroundColor: esMandado ? '#ecfdf5' : '#f9fafb',
-                  padding: 12,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: esMandado ? '#059669' : '#e5e7eb',
-                  marginBottom: 8,
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontWeight: '700', color: '#111827', fontSize: 13 }}>
-                    📦 Encargo (+ S/ 2.00)
-                  </Text>
-                  <Text style={{ color: '#6b7280', fontSize: 11 }}>
-                    Traer compras o paquetes sin que viajes
-                  </Text>
-                </View>
-                <Text style={{ fontWeight: '800', color: esMandado ? '#059669' : '#9ca3af' }}>
-                  {esMandado ? 'SÍ' : 'NO'}
-                </Text>
-              </Pressable>
-
-              <View>
-                <Text style={styles.label}>3. Tu oferta de precio (S/)</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                  <Pressable
-                    onPress={() => ajustarPrecio(-1)}
-                    style={{
-                      backgroundColor: '#f3f4f6',
-                      width: 48,
-                      height: 48,
-                      borderRadius: 14,
-                      justifyContent: 'center',
-                      alignItems: 'center',
-                      borderWidth: 1,
-                      borderColor: '#e5e7eb',
-                    }}
-                  >
-                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#111827' }}>-1</Text>
-                  </Pressable>
-                  <TextInput
-                    value={precio}
-                    onChangeText={setPrecio}
-                    placeholder="Ej: 6"
-                    keyboardType="numeric"
-                    style={[styles.input, { flex: 1, textAlign: 'center', fontWeight: '800' }]}
-                  />
-                  <Pressable
-                    onPress={() => ajustarPrecio(1)}
-                    style={{
-                      backgroundColor: '#f3f4f6',
-                      width: 48,
-                      height: 48,
-                      borderRadius: 14,
-                      justifyContent: 'center',
-                      alignItems: 'center',
-                      borderWidth: 1,
-                      borderColor: '#e5e7eb',
-                    }}
-                  >
-                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#111827' }}>+1</Text>
-                  </Pressable>
-                </View>
-              </View>
-
+              {/* Botón principal: deshabilitado mientras se envía */}
               <Pressable
                 onPress={crearSolicitud}
+                disabled={enviandoSolicitud}
                 style={{
-                  backgroundColor: '#059669',
-                  paddingVertical: 16,
-                  borderRadius: 16,
+                  backgroundColor: enviandoSolicitud ? '#6ee7b7' : '#059669',
+                  paddingVertical: 18,
+                  borderRadius: 18,
                   alignItems: 'center',
-                  marginTop: 14,
+                  justifyContent: 'center',
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginTop: 16,
                 }}
               >
-                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
-                  Publicar solicitud (S/ {precio || 0})
+                {enviandoSolicitud ? <ActivityIndicator color="#fff" size="small" /> : null}
+                <Text style={{ color: '#fff', fontWeight: '900', fontSize: 18 }}>
+                  {enviandoSolicitud ? 'Enviando...' : `Pedir mototaxi ya · S/ ${precio || 0}`}
                 </Text>
               </Pressable>
+              {!uid ? (
+                <Text style={{ fontSize: 12, color: '#6b7280', textAlign: 'center', marginTop: 8 }}>
+                  Al enviar te pediremos entrar con tu cuenta. Lo que elegiste queda guardado.
+                </Text>
+              ) : null}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -3265,6 +3459,28 @@ export default function RutasScreen() {
 }
 
 const styles = StyleSheet.create({
+  pasoTitulo: { fontSize: 19, fontWeight: '900', color: '#111827', marginBottom: 10, marginTop: 8 },
+  novedadesTitulo: {
+    marginHorizontal: 20,
+    fontSize: 13,
+    fontWeight: '900',
+    color: '#111827',
+    marginBottom: 6,
+  },
+  novedadCard: {
+    width: 150,
+    backgroundColor: '#fff',
+    borderRadius: 14,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  novedadCardFlash: { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
+  novedadCardMural: { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  novedadEtiqueta: { fontSize: 10, fontWeight: '900', color: '#6b7280', marginBottom: 4 },
+  novedadTitulo: { fontSize: 13, fontWeight: '800', color: '#111827' },
+  novedadPrecio: { fontSize: 16, fontWeight: '900', color: '#059669', marginTop: 4 },
+  novedadSub: { fontSize: 11, color: '#6b7280', marginTop: 2 },
   label: { fontSize: 13, fontWeight: '700', color: '#374151', marginBottom: 6, marginTop: 10 },
   input: {
     backgroundColor: '#f9fafb',

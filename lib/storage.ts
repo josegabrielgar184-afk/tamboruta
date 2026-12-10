@@ -8,6 +8,9 @@ const CLOUDINARY_URL = 'https://api.cloudinary.com/v1_1/lojirksg/auto/upload';
 const CLOUDINARY_PRESET = 'chofera_preset';
 const MAX_ANCHO_WEB = 900;
 const CALIDAD_JPEG_WEB = 0.72;
+// Celular: fotos de cámara (~4000 px, 2–5 MB) se reducen a ~1080 px y ~150–300 KB
+const MAX_ANCHO_MOVIL = 1080;
+const CALIDAD_JPEG_MOVIL = 0.6;
 const TIMEOUT_SUBIDA_MS = 20000;
 
 async function comprimirImagenWeb(blob: Blob): Promise<Blob> {
@@ -52,6 +55,46 @@ async function comprimirImagenWeb(blob: Blob): Promise<Blob> {
   }
 }
 
+/** API mínima de expo-image-manipulator (SDK 58) que usamos, sin depender de sus tipos. */
+interface ManipuladorImagenes {
+  ImageManipulator?: {
+    manipulate: (uri: string) => {
+      resize: (size: { width?: number; height?: number }) => {
+        renderAsync: () => Promise<{ width: number; saveAsync: (o: object) => Promise<{ uri: string }> }>;
+      };
+      renderAsync: () => Promise<{ width: number; saveAsync: (o: object) => Promise<{ uri: string }> }>;
+    };
+  };
+  SaveFormat?: { JPEG: string };
+}
+
+/**
+ * Comprime una foto en el celular antes de subirla (datos móviles lentos).
+ * Se carga de forma opcional: si la app instalada aún no trae el módulo nativo,
+ * se sube la foto original en lugar de fallar.
+ */
+async function comprimirImagenMovil(uri: string): Promise<string> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod: ManipuladorImagenes = require('expo-image-manipulator');
+    const IM = mod?.ImageManipulator;
+    if (!IM?.manipulate) return uri;
+
+    const original = await IM.manipulate(uri).renderAsync();
+    const imagen =
+      original.width > MAX_ANCHO_MOVIL
+        ? await IM.manipulate(uri).resize({ width: MAX_ANCHO_MOVIL }).renderAsync()
+        : original;
+    const resultado = await imagen.saveAsync({
+      compress: CALIDAD_JPEG_MOVIL,
+      format: mod.SaveFormat?.JPEG ?? 'jpeg',
+    });
+    return resultado?.uri || uri;
+  } catch {
+    return uri;
+  }
+}
+
 async function fetchConTimeout(
   url: string,
   init: RequestInit,
@@ -86,6 +129,8 @@ export async function subirImagenStorage(
   if (uri.startsWith('http')) return uri;
 
   const esAudio = ruta.endsWith('.m4a') || ruta.endsWith('.mp3') || ruta.endsWith('.wav');
+  const esVideo = /\.(mp4|mov|m4v|webm|3gp)$/i.test(ruta);
+  const esImagen = !esAudio && !esVideo;
   const tipoArchivo = esAudio ? 'audio/mp4' : 'image/jpeg';
   const nombreArchivo = ruta.split('/').pop() || (esAudio ? 'audio.m4a' : 'imagen.jpg');
 
@@ -125,7 +170,11 @@ export async function subirImagenStorage(
       return data.secure_url;
     }
 
-    const finalUri = uri.startsWith('file://') ? uri : `file://${uri}`;
+    let finalUri = uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
+    if (esImagen) {
+      // Productos, avisos, vouchers, DNI/placa y fotos del chat: se comprimen antes de subir
+      finalUri = await comprimirImagenMovil(finalUri);
+    }
     const upload = await FileSystem.uploadAsync(
       CLOUDINARY_URL,
       finalUri,

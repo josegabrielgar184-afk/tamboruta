@@ -21,7 +21,12 @@ async function asegurarServiceWorkerWeb() {
 
   try {
     if (!swRegistration) {
-      swRegistration = await navigator.serviceWorker.register('/sw.js');
+      // updateViaCache 'none': el navegador siempre baja sw.js fresco (nunca de su caché HTTP)
+      swRegistration = await navigator.serviceWorker.register('/sw.js', {
+        updateViaCache: 'none',
+      });
+      // Busca una versión nueva del service worker en cada carga de la app
+      swRegistration.update().catch(() => {});
     }
     return swRegistration;
   } catch {

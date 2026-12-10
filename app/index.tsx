@@ -1,11 +1,10 @@
 import { Redirect } from 'expo-router';
-import { useAuthStore } from '@/store/useAuthStore';
 
+/**
+ * Modo Mirón: la portada siempre abre Rutas, con o sin cuenta.
+ * Ver Rutas, Tienda y Mural es libre; el login se pide solo al pedir moto,
+ * reservar, publicar o comentar (cada pantalla lo maneja en su acción).
+ */
 export default function IndexRedirect() {
-  const user = useAuthStore((s) => s.user);
-  const inicializado = useAuthStore((s) => s.inicializado);
-
-  if (!inicializado) return null;
-  if (!user) return <Redirect href="/(auth)/login" />;
   return <Redirect href="/(tabs)" />;
 }
