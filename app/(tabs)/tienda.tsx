@@ -65,6 +65,7 @@ import {
   textoStock,
 } from '@/lib/productos';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza';
 
 interface Producto {
   id: string;
@@ -224,6 +225,8 @@ export default function TiendaScreen() {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [misPedidosCliente, setMisPedidosCliente] = useState<MiPedidoCliente[]>([]);
   const [modalMisPedidos, setModalMisPedidos] = useState(false);
+  // Mensajes sin leer de cada tienda (chats_tienda.noLeidosCliente), por tiendaUid
+  const [noLeidosPorTienda, setNoLeidosPorTienda] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
   const [busqueda, setBusqueda] = useState('');
@@ -262,6 +265,30 @@ export default function TiendaScreen() {
   const [editStock, setEditStock] = useState('');
   const [editDescripcion, setEditDescripcion] = useState('');
   const [editCategoria, setEditCategoria] = useState<string>(CATEGORIA_POR_DEFECTO);
+
+  useEffect(() => {
+    if (!uid || esTienda) {
+      setNoLeidosPorTienda({});
+      return;
+    }
+    const qChats = query(collection(db, 'chats_tienda'), where('clienteUid', '==', uid));
+    const unsub = onSnapshot(
+      qChats,
+      (snap) => {
+        const mapa: Record<string, number> = {};
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          const n = Number(data.noLeidosCliente || 0);
+          if (data.tiendaUid && n > 0) mapa[data.tiendaUid] = (mapa[data.tiendaUid] ?? 0) + n;
+        });
+        setNoLeidosPorTienda(mapa);
+      },
+      () => setNoLeidosPorTienda({})
+    );
+    return () => unsub();
+  }, [uid, esTienda]);
+
+  const totalNoLeidosCliente = Object.values(noLeidosPorTienda).reduce((a, b) => a + b, 0);
 
   useEffect(() => {
     if (!uid || esTienda) {
@@ -547,6 +574,21 @@ export default function TiendaScreen() {
       return;
     }
     if (!modalReserva || procesandoReserva) return;
+
+    // Escudo anti-bromas: cuentas suspendidas y máximo de pedidos sin respuesta
+    if (estaBloqueado(perfil)) {
+      mostrarAlerta('Cuenta suspendida', `No puedes hacer pedidos ${textoBloqueo(perfil)}.`);
+      return;
+    }
+    const pendientes = misPedidosCliente.filter((p) => p.estado === 'pendiente').length;
+    if (pendientes >= LIMITE_PENDIENTES) {
+      mostrarAlerta(
+        'Espera respuesta de tus pedidos',
+        `Ya tienes ${pendientes} pedidos esperando que la tienda los confirme. Cuando te respondan (o los canceles) podrás hacer otro.`
+      );
+      return;
+    }
+
     const cant = Number(cantidadReserva);
     if (!cant || cant <= 0) {
       mostrarAlerta('Cantidad inválida', 'Ingresa una cantidad válida.');
@@ -911,6 +953,11 @@ export default function TiendaScreen() {
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
               Mis Pedidos ({misPedidosCliente.length})
             </Text>
+            {totalNoLeidosCliente > 0 ? (
+              <View style={styles.badgeNoLeidos}>
+                <Text style={styles.badgeNoLeidosTxt}>💬 {totalNoLeidosCliente}</Text>
+              </View>
+            ) : null}
           </Pressable>
         ) : null}
       </View>
@@ -1439,7 +1486,7 @@ export default function TiendaScreen() {
                       }
                       style={{
                         marginTop: 10,
-                        backgroundColor: '#e0f2fe',
+                        backgroundColor: noLeidosPorTienda[item.tiendaUid] ? '#dc2626' : '#e0f2fe',
                         paddingVertical: 8,
                         borderRadius: 10,
                         flexDirection: 'row',
@@ -1448,9 +1495,20 @@ export default function TiendaScreen() {
                         gap: 6,
                       }}
                     >
-                      <MessageCircle color="#0284c7" size={15} />
-                      <Text style={{ color: '#0284c7', fontWeight: '800', fontSize: 12 }}>
-                        Abrir chat con la tienda
+                      <MessageCircle
+                        color={noLeidosPorTienda[item.tiendaUid] ? '#fff' : '#0284c7'}
+                        size={15}
+                      />
+                      <Text
+                        style={{
+                          color: noLeidosPorTienda[item.tiendaUid] ? '#fff' : '#0284c7',
+                          fontWeight: '800',
+                          fontSize: 12,
+                        }}
+                      >
+                        {noLeidosPorTienda[item.tiendaUid]
+                          ? `💬 ${noLeidosPorTienda[item.tiendaUid]} mensaje(s) nuevo(s) de la tienda`
+                          : 'Abrir chat con la tienda'}
                       </Text>
                     </Pressable>
                   </View>
@@ -2168,6 +2226,13 @@ export default function TiendaScreen() {
 }
 
 const styles = StyleSheet.create({
+  badgeNoLeidos: {
+    backgroundColor: '#dc2626',
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  badgeNoLeidosTxt: { color: '#fff', fontWeight: '900', fontSize: 11 },
   pasoBoxYape: {
     backgroundColor: '#faf5ff',
     borderWidth: 1.5,

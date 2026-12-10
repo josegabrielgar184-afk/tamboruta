@@ -64,6 +64,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
 import { textoPrecio } from '@/lib/productos';
+import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza';
 
 import type { Solicitud, Coordenada } from '@/types';
 
@@ -972,11 +973,13 @@ export default function RutasScreen() {
       if (!creadoMs) return;
       if (ahoraTick - creadoMs >= TIEMPO_EXPIRACION_SOLICITUD_MS && !expiradasProcesadas.has(item.id)) {
         expiradasProcesadas.add(item.id);
-        deleteDoc(doc(db, 'solicitudes', item.id)).catch(() => {
-          updateDoc(doc(db, 'solicitudes', item.id), {
-            estado: 'expirada',
-            expiradaEn: serverTimestamp(),
-          }).catch(() => {});
+        // Se marca como "expirada" (no se borra) para que el Pulso del Admin cuente
+        // todos los pedidos reales. Si falla, se intenta borrar como antes.
+        updateDoc(doc(db, 'solicitudes', item.id), {
+          estado: 'expirada',
+          expiradaEn: serverTimestamp(),
+        }).catch(() => {
+          deleteDoc(doc(db, 'solicitudes', item.id)).catch(() => {});
         });
       }
     });
@@ -1189,8 +1192,23 @@ export default function RutasScreen() {
       return;
     }
 
-    if (perfil?.bloqueadoHasta && perfil.bloqueadoHasta > Date.now()) {
-      mostrarAlerta('Cuenta bloqueada', 'Tienes una suspensión por cancelaciones reiteradas.');
+    if (estaBloqueado(perfil)) {
+      mostrarAlerta(
+        'Cuenta suspendida',
+        `No puedes pedir mototaxi ${textoBloqueo(perfil)}. Si crees que es un error, escribe a Soporte.`
+      );
+      return;
+    }
+
+    // Escudo anti-bromas: máximo de pedidos abiertos sin chofer a la vez
+    const misAbiertas = solicitudesRaw.filter((s) => s.clienteUid === uid).length;
+    if (misAbiertas >= LIMITE_PENDIENTES) {
+      setModalNuevo(false);
+      setFiltroLista('mias');
+      mostrarAlerta(
+        'Ya tienes pedidos esperando',
+        `Tienes ${misAbiertas} pedidos de moto esperando chofer. Cancela uno en "Mis pedidos" o espera a que te respondan.`
+      );
       return;
     }
 

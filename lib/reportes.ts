@@ -1,5 +1,13 @@
 import { Alert, Platform } from 'react-native';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+} from 'firebase/firestore';
 import { db } from './firebase';
 
 /**
@@ -8,7 +16,11 @@ import { db } from './firebase';
  * Cumple firestore.rules: reportanteUid = usuario actual y estado = 'pendiente'.
  */
 
-export type TipoContenidoReportado = 'producto' | 'aviso_mural' | 'comentario_mural';
+export type TipoContenidoReportado =
+  | 'producto'
+  | 'aviso_mural'
+  | 'comentario_mural'
+  | 'chat_tienda';
 
 export interface DatosReporte {
   tipo: TipoContenidoReportado;
@@ -21,15 +33,40 @@ export interface DatosReporte {
   resumen?: string | null;
   reportanteUid: string;
   reportanteNombre?: string | null;
+  /** Para chats: se guardan los últimos mensajes como evidencia para el Admin */
+  chat?: { coleccion: 'chats_tienda' | 'chats'; chatId: string; productoId?: string | null };
 }
 
 const ETIQUETA_TIPO: Record<TipoContenidoReportado, string> = {
   producto: 'Producto',
   aviso_mural: 'Aviso del Mural',
   comentario_mural: 'Comentario del Mural',
+  chat_tienda: 'Chat de Tienda',
 };
 
 const MOTIVOS = ['Estafa o engaño', 'Ofensivo o inapropiado'] as const;
+
+/** Últimos 20 mensajes del chat (el reportante es participante: firestore.rules lo permite). */
+async function capturarMensajes(chat: NonNullable<DatosReporte['chat']>): Promise<string[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, chat.coleccion, chat.chatId, 'mensajes'),
+        orderBy('createdAt', 'desc'),
+        limit(20)
+      )
+    );
+    return snap.docs
+      .map((d) => {
+        const m = d.data() as any;
+        const quien = m.tipo === 'sistema' ? 'Sistema' : m.senderNombre || 'Usuario';
+        return `${quien}: ${String(m.texto || '').slice(0, 200)}`;
+      })
+      .reverse();
+  } catch {
+    return [];
+  }
+}
 
 function avisar(titulo: string, mensaje: string) {
   if (Platform.OS === 'web') {
@@ -41,9 +78,18 @@ function avisar(titulo: string, mensaje: string) {
 
 async function guardarReporte(datos: DatosReporte, motivoUsuario: string) {
   const resumen = (datos.resumen || '').trim().slice(0, 160);
+  const mensajesSnapshot = datos.chat ? await capturarMensajes(datos.chat) : [];
   await addDoc(collection(db, 'reportes'), {
     tipo: datos.tipo,
     referenciaId: datos.referenciaId,
+    ...(datos.chat
+      ? {
+          chatColeccion: datos.chat.coleccion,
+          chatId: datos.chat.chatId,
+          ...(datos.chat.productoId ? { productoId: datos.chat.productoId } : {}),
+          mensajesSnapshot,
+        }
+      : {}),
     ...(datos.referenciaPadreId ? { referenciaPadreId: datos.referenciaPadreId } : {}),
     reportanteUid: datos.reportanteUid,
     reportanteNombre: datos.reportanteNombre || 'Vecino',

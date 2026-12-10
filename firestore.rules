@@ -56,6 +56,16 @@ service cloud.firestore {
       return request.time.toMillis();
     }
 
+    // Cuenta sancionada por el Admin (usuarios/{uid}.bloqueadoHasta en el futuro).
+    // El propio usuario no puede cambiar bloqueadoHasta (camposSoloStaff).
+    function noBloqueado() {
+      return !(
+        myUserExists()
+        && myUserData().get('bloqueadoHasta', 0) is number
+        && myUserData().get('bloqueadoHasta', 0) > ahoraMs()
+      );
+    }
+
     // -------------------------------------------------------------------------
     // Administración (mismo criterio que lib/admin.ts: correo SOLO si está verificado)
     // -------------------------------------------------------------------------
@@ -293,6 +303,7 @@ service cloud.firestore {
       );
 
       allow create: if signedIn()
+        && noBloqueado()
         && request.resource.data.clienteUid == myUid()
         && request.resource.data.estado == 'abierta'
         && !request.resource.data.keys().hasAny(['choferUid', 'pinSeguridad', 'precioAcordado'])
@@ -327,6 +338,7 @@ service cloud.firestore {
       allow read: if signedIn();
 
       allow create: if signedIn()
+        && noBloqueado()
         && myRol() == 'chofer'
         && request.resource.data.choferUid == myUid()
         && request.resource.data.precio is number
@@ -392,6 +404,7 @@ service cloud.firestore {
       allow read: if participanteTienda(resource.data) || isStaff();
 
       allow create: if participanteTienda(request.resource.data)
+        && noBloqueado()
         && request.resource.data.clienteUid != request.resource.data.tiendaUid;
 
       allow update: if isStaff() || (
@@ -407,6 +420,7 @@ service cloud.firestore {
           || participanteTienda(get(/databases/$(database)/documents/chats_tienda/$(chatId)).data);
 
         allow create: if participanteTienda(getAfter(/databases/$(database)/documents/chats_tienda/$(chatId)).data)
+          && noBloqueado()
           && request.resource.data.get('senderUid', myUid()) == myUid();
 
         allow update: if participanteTienda(get(/databases/$(database)/documents/chats_tienda/$(chatId)).data)
@@ -443,6 +457,7 @@ service cloud.firestore {
       allow read: if true;
 
       allow create: if signedIn()
+        && noBloqueado()
         && myRol() == 'tienda'
         && request.resource.data.tiendaUid == myUid()
         && request.resource.data.get('flash', false) == false
@@ -477,7 +492,7 @@ service cloud.firestore {
         || (signedIn() && resource.data.get('autorUid', '') == myUid())
         || isStaff();
 
-      allow create: if signedIn() && (
+      allow create: if signedIn() && noBloqueado() && (
         (
           request.resource.data.tipo == 'comunidad'
           && request.resource.data.creadorUid == myUid()
@@ -515,6 +530,7 @@ service cloud.firestore {
         allow read: if true;
 
         allow create: if signedIn()
+          && noBloqueado()
           && request.resource.data.autorUid == myUid()
           && request.resource.data.texto is string
           && request.resource.data.texto.size() > 0
@@ -542,6 +558,7 @@ service cloud.firestore {
       );
 
       allow create: if signedIn()
+        && noBloqueado()
         && request.resource.data.clienteUid == myUid()
         && request.resource.data.estado == 'pendiente'
         && request.resource.data.cantidad is number

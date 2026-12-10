@@ -4,13 +4,32 @@ import { useLocalSearchParams } from 'expo-router';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { ChatConversacion } from '@/components/ChatConversacion';
+import { SelloConfianza } from '@/components/SelloConfianza';
 import { useAuthStore } from '@/store/useAuthStore';
+import { pedirMotivoYReportar } from '@/lib/reportes';
+
+// Respuestas rápidas en 1 toque (se envían al instante)
+const RESPUESTAS_CLIENTE = [
+  '¿Tienes disponible?',
+  '¿Haces delivery?',
+  '¿Pago contra entrega?',
+  'Ya voy en camino',
+];
+const RESPUESTAS_TIENDA = [
+  'Sí, tengo disponible',
+  'Sí hago delivery',
+  'Pago contra entrega',
+  'Tu pedido ya está listo',
+];
 
 export default function TiendaChatScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [chatData, setChatData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const miUid = useAuthStore((s) => s.user?.uid) || auth.currentUser?.uid;
+  const [perfilTienda, setPerfilTienda] = useState<any>(null);
+  const user = useAuthStore((s) => s.user);
+  const miUid = user?.uid || auth.currentUser?.uid;
+
   useEffect(() => {
     if (!id) return;
     const unsub = onSnapshot(
@@ -25,6 +44,20 @@ export default function TiendaChatScreen() {
     );
     return unsub;
   }, [id]);
+
+  const tiendaUid: string | undefined = chatData?.tiendaUid;
+  const soyLaTienda = Boolean(miUid) && miUid === tiendaUid;
+
+  // El cliente ve el sello de confianza de la tienda (perfil público de tienda)
+  useEffect(() => {
+    if (!tiendaUid || soyLaTienda) return;
+    const unsub = onSnapshot(
+      doc(db, 'usuarios', tiendaUid),
+      (snap) => setPerfilTienda(snap.exists() ? snap.data() : null),
+      () => setPerfilTienda(null)
+    );
+    return unsub;
+  }, [tiendaUid, soyLaTienda]);
 
   if (loading) {
     return (
@@ -44,7 +77,6 @@ export default function TiendaChatScreen() {
   }
 
   // Mostrar el nombre de la OTRA persona: la tienda ve al cliente y el cliente ve a la tienda
-  const soyLaTienda = Boolean(miUid) && miUid === chatData.tiendaUid;
   const titulo = soyLaTienda
     ? chatData.clienteNombre || 'Cliente'
     : chatData.tiendaNombre || 'Tienda';
@@ -56,6 +88,29 @@ export default function TiendaChatScreen() {
       ? `Consulta: ${chatData.productoNombre}`
       : 'Chat con la tienda';
 
+  const reportar = () =>
+    pedirMotivoYReportar({
+      tipo: 'chat_tienda',
+      referenciaId: id,
+      acusadoUid: soyLaTienda ? chatData.clienteUid : chatData.tiendaUid,
+      acusadoNombre: soyLaTienda ? chatData.clienteNombre : chatData.tiendaNombre,
+      resumen: chatData.productoNombre ? `Pedido/consulta: ${chatData.productoNombre}` : null,
+      reportanteUid: miUid,
+      reportanteNombre: user?.nombre,
+      chat: { coleccion: 'chats_tienda', chatId: id, productoId: chatData.productoId ?? null },
+    });
+
+  const banner = (
+    <>
+      <View style={styles.bannerSeguridad}>
+        <Text style={styles.bannerTexto}>
+          🔒 Paga al recibir tu pedido. No envíes dinero a enlaces fuera de TamboRuta.
+        </Text>
+      </View>
+      {!soyLaTienda ? <SelloConfianza perfil={perfilTienda} compacto /> : null}
+    </>
+  );
+
   return (
     <ChatConversacion
       chatId={id}
@@ -64,6 +119,15 @@ export default function TiendaChatScreen() {
       titulo={titulo}
       subtitulo={subtitulo}
       mostrarMapa={false}
+      bannerSuperior={banner}
+      respuestasRapidas={soyLaTienda ? RESPUESTAS_TIENDA : RESPUESTAS_CLIENTE}
+      filtrarContactoExterno
+      onReportar={reportar}
+      contadores={
+        soyLaTienda
+          ? { propio: 'noLeidosTienda', otro: 'noLeidosCliente' }
+          : { propio: 'noLeidosCliente', otro: 'noLeidosTienda' }
+      }
     />
   );
 }
@@ -72,4 +136,13 @@ const styles = StyleSheet.create({
   loading: {
     flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#111827',
   },
+  bannerSeguridad: {
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#93c5fd',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  bannerTexto: { color: '#1e3a8a', fontSize: 13, fontWeight: '800' },
 });

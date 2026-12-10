@@ -12,6 +12,7 @@ import {
   Switch,
   Platform,
   Linking,
+  StyleSheet,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
@@ -27,6 +28,10 @@ import {
   addDoc,
   serverTimestamp,
   orderBy,
+  getDocs,
+  limit,
+  getCountFromServer,
+  Timestamp,
 } from 'firebase/firestore';
 import { deleteObject, getStorage, ref } from 'firebase/storage';
 import * as ImagePicker from 'expo-image-picker';
@@ -59,13 +64,63 @@ import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 import { esCorreoSuperAdmin } from '@/lib/admin';
-import { DIAS_PRUEBA_GRATIS, activarPruebaGratis, extenderMembresia } from '@/lib/membresias';
+import {
+  DIAS_PRUEBA_GRATIS,
+  ETIQUETA_PLAN,
+  activarPruebaGratis,
+  cambiarPlan,
+  darCuposFlash,
+  estadoPlan,
+  extenderMembresia,
+  type PlanAdmin,
+} from '@/lib/membresias';
 import {
   marcarVerificacionRevisada,
   migrarDatosPrivadosLegacy,
   tieneDatosPrivadosLegacy,
 } from '@/lib/verificaciones';
 import { useVerificacionesPendientes } from '@/hooks/useVerificacionesPendientes';
+import {
+  BLOQUEO_PERMANENTE_MS,
+  esCuentaVerificada,
+  estaBloqueado,
+  textoBloqueo,
+} from '@/lib/confianza';
+
+type Sancion = '24h' | '7d' | 'permanente' | 'quitar';
+
+// Botones de acción pensados para el dedo en un Android: mínimo 44 px de alto,
+// se reparten en filas (flexGrow) y nunca cortan el texto.
+function estiloBotonSancion(fondo: string) {
+  return {
+    backgroundColor: fondo,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    minHeight: 44,
+    minWidth: 96,
+    flexGrow: 1,
+    borderRadius: 12,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 4,
+  };
+}
+
+type FiltroCuentas = 'todos' | 'tiendas' | 'choferes' | 'por_vencer' | 'vencidos';
+
+interface ConteoPulso {
+  pedidos: number | null;
+  reservas: number | null;
+  avisos: number | null;
+}
+
+const ETIQUETA_REPORTE: Record<string, string> = {
+  chat_tienda: '🛒 REPORTE DE CHAT DE TIENDA',
+  producto: '📦 REPORTE DE PRODUCTO',
+  aviso_mural: '📢 REPORTE DE AVISO DEL MURAL',
+  comentario_mural: '💬 REPORTE DE COMENTARIO',
+};
 type AdminTab =
   | 'despacho'
   | 'membresias'
@@ -131,6 +186,23 @@ export default function AdminDashboardScreen() {
   const [tab, setTab] = useState<AdminTab>('despacho');
   const [loading, setLoading] = useState(true);
   const [modalImagen, setModalImagen] = useState<string | null>(null);
+  // Detalle de chat reportado (lectura completa, solo staff según firestore.rules)
+  const [chatReportado, setChatReportado] = useState<{
+    titulo: string;
+    mensajes: { id: string; quien: string; texto: string; fecha: string }[];
+    cargando: boolean;
+  } | null>(null);
+  const [reportesAbiertos, setReportesAbiertos] = useState<Record<string, boolean>>({});
+  // Pulso del pueblo (conteos reales del servidor) y cobranza rápida
+  const [pulsoHoy, setPulsoHoy] = useState<ConteoPulso>({ pedidos: null, reservas: null, avisos: null });
+  const [pulsoSemana, setPulsoSemana] = useState<ConteoPulso>({
+    pedidos: null,
+    reservas: null,
+    avisos: null,
+  });
+  const [cargandoPulso, setCargandoPulso] = useState(false);
+  const [filtroCuentas, setFiltroCuentas] = useState<FiltroCuentas>('todos');
+  const [cuentaProcesando, setCuentaProcesando] = useState<string | null>(null);
 
   // Despacho temporal (apagable cuando ya no se necesite)
   const [despachoHabilitado, setDespachoHabilitado] = useState(true);
@@ -444,6 +516,102 @@ export default function AdminDashboardScreen() {
     };
   }, [tieneAcceso]);
 
+  // Pulso del pueblo: cuenta en el servidor (sin descargar documentos) lo creado hoy y en 7 días
+  const cargarPulso = async () => {
+    setCargandoPulso(true);
+    const inicioHoy = new Date();
+    inicioHoy.setHours(0, 0, 0, 0);
+    const hace7 = new Date(inicioHoy.getTime() - 6 * 24 * 60 * 60 * 1000);
+
+    const contar = async (coleccion: string, desde: Date): Promise<number | null> => {
+      try {
+        const filtros =
+          coleccion === 'mural'
+            ? [where('tipo', '==', 'comunidad'), where('createdAt', '>=', Timestamp.fromDate(desde))]
+            : [where('createdAt', '>=', Timestamp.fromDate(desde))];
+        const snap = await getCountFromServer(query(collection(db, coleccion), ...filtros));
+        return snap.data().count;
+      } catch {
+        if (coleccion !== 'mural') return null;
+        // Si el índice tipo+createdAt aún no existe, cuenta todo el Mural de ese rango
+        try {
+          const snap = await getCountFromServer(
+            query(collection(db, 'mural'), where('createdAt', '>=', Timestamp.fromDate(desde)))
+          );
+          return snap.data().count;
+        } catch {
+          return null;
+        }
+      }
+    };
+
+    const [pH, rH, aH, pS, rS, aS] = await Promise.all([
+      contar('solicitudes', inicioHoy),
+      contar('reservas', inicioHoy),
+      contar('mural', inicioHoy),
+      contar('solicitudes', hace7),
+      contar('reservas', hace7),
+      contar('mural', hace7),
+    ]);
+    setPulsoHoy({ pedidos: pH, reservas: rH, avisos: aH });
+    setPulsoSemana({ pedidos: pS, reservas: rS, avisos: aS });
+    setCargandoPulso(false);
+  };
+
+  useEffect(() => {
+    if (!tieneAcceso) return;
+    cargarPulso();
+    const intervalo = setInterval(cargarPulso, 5 * 60 * 1000);
+    return () => clearInterval(intervalo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tieneAcceso]);
+
+  // Cobranza rápida: +días, +Flash y cambio de plan en 1 toque
+  const renovarDias = async (u: any, dias: number) => {
+    if (cuentaProcesando) return;
+    setCuentaProcesando(u.id);
+    try {
+      const planActual = u.plan && u.plan !== 'gratis' ? u.plan : 'plata';
+      const nuevaFecha = await extenderMembresia(u.id, planActual, dias);
+      mostrarAlerta(
+        'Plan renovado',
+        `${u.nombreTienda || u.nombre} +${dias} días. Vence el ${new Date(nuevaFecha).toLocaleDateString('es-PE')}.`
+      );
+    } catch {
+      mostrarAlerta('Error', 'No se pudo renovar. Revisa la conexión.');
+    } finally {
+      setCuentaProcesando(null);
+    }
+  };
+
+  const sumarFlash = async (u: any) => {
+    if (cuentaProcesando) return;
+    setCuentaProcesando(u.id);
+    try {
+      const cupos = await darCuposFlash(u.id, 1);
+      mostrarAlerta(
+        'Flash agregado',
+        `${u.nombreTienda || u.nombre} tiene ${cupos} cupo(s) Flash: puede destacar un producto por 24 h desde su Tienda.`
+      );
+    } catch {
+      mostrarAlerta('Error', 'No se pudo agregar el Flash.');
+    } finally {
+      setCuentaProcesando(null);
+    }
+  };
+
+  const ponerPlan = async (u: any, plan: PlanAdmin) => {
+    if (cuentaProcesando || u.plan === plan) return;
+    setCuentaProcesando(u.id);
+    try {
+      await cambiarPlan(u.id, plan);
+    } catch {
+      mostrarAlerta('Error', 'No se pudo cambiar el plan.');
+    } finally {
+      setCuentaProcesando(null);
+    }
+  };
+
   // Migración única: cuentas antiguas que aún guardan DNI/fotos en usuarios/{uid}
   const migradosRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -470,24 +638,115 @@ export default function AdminDashboardScreen() {
     }).catch(() => {});
   };
 
-  const suspenderUsuario24h = async (rep: any) => {
-    if (!rep?.acusadoUid || rep.acusadoUid === 'desconocido') return;
+  /** Suspender 24 h / 7 días, bloquear o quitar la sanción (bloqueadoHasta lo respeta firestore.rules). */
+  const sancionarUsuario = async (
+    acusadoUid: string | undefined,
+    acusadoNombre: string | undefined,
+    sancion: Sancion,
+    reporteId?: string
+  ) => {
+    if (!acusadoUid || acusadoUid === 'desconocido') return;
+    const DIA = 24 * 60 * 60 * 1000;
+    const hasta =
+      sancion === '24h'
+        ? Date.now() + DIA
+        : sancion === '7d'
+          ? Date.now() + 7 * DIA
+          : sancion === 'permanente'
+            ? Date.now() + BLOQUEO_PERMANENTE_MS
+            : 0;
+    const textos: Record<Sancion, string> = {
+      '24h': 'suspendido por 24 horas',
+      '7d': 'suspendido por 7 días',
+      permanente: 'bloqueado (hasta que lo desbloquees)',
+      quitar: 'desbloqueado',
+    };
+
+    const ejecutar = async () => {
+      try {
+        await updateDoc(doc(db, 'usuarios', acusadoUid), {
+          bloqueadoHasta: hasta,
+          ...(sancion !== 'quitar' ? { sancionadoPor: user?.nombre || 'Admin' } : {}),
+        });
+        if (reporteId && sancion !== 'quitar') {
+          await updateDoc(doc(db, 'reportes', reporteId), {
+            estado: 'resuelto',
+            accionTomada: sancion === 'permanente' ? 'bloqueo_permanente' : `suspension_${sancion}`,
+            resueltoPor: user?.nombre || 'Admin',
+            resueltoEn: serverTimestamp(),
+          });
+        }
+        mostrarAlerta('Listo', `${acusadoNombre || 'El usuario'} quedó ${textos[sancion]}.`);
+      } catch {
+        mostrarAlerta('Error', 'No se pudo aplicar la acción. Revisa tus permisos o la conexión.');
+      }
+    };
+
+    if (sancion === 'permanente') {
+      if (Platform.OS === 'web') {
+        if (window.confirm(`¿Bloquear a ${acusadoNombre || 'este usuario'}?`)) void ejecutar();
+      } else {
+        Alert.alert('Bloquear cuenta', `¿Bloquear a ${acusadoNombre || 'este usuario'}?`, [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Bloquear', style: 'destructive', onPress: () => void ejecutar() },
+        ]);
+      }
+      return;
+    }
+    await ejecutar();
+  };
+
+  /** Sello "🛡️ Verificado en la zona" para tiendas y choferes. */
+  const alternarVerificacion = async (u: any) => {
+    const verificar = !esCuentaVerificada(u);
     try {
-      await updateDoc(doc(db, 'usuarios', rep.acusadoUid), {
-        bloqueadoHasta: Date.now() + 24 * 60 * 60 * 1000,
-      });
-      await updateDoc(doc(db, 'reportes', rep.id), {
-        estado: 'resuelto',
-        accionTomada: 'bloqueo_24h',
-        resueltoPor: user?.nombre || 'Admin',
-        resueltoEn: serverTimestamp(),
+      await updateDoc(doc(db, 'usuarios', u.id), {
+        estadoVerificacion: verificar ? 'verificado' : 'sin_verificar',
       });
       mostrarAlerta(
-        'Usuario suspendido 24h',
-        `Se aplicó suspensión de 24 horas a ${rep.acusadoNombre || 'el usuario'}.`
+        verificar ? 'Cuenta verificada' : 'Sello retirado',
+        verificar
+          ? `${u.nombreTienda || u.nombre} ya muestra "🛡️ Verificado en la zona".`
+          : `${u.nombreTienda || u.nombre} vuelve a mostrarse como cuenta sin verificar.`
       );
     } catch {
-      mostrarAlerta('Error', 'No se pudo suspender al usuario.');
+      mostrarAlerta('Error', 'No se pudo cambiar la verificación.');
+    }
+  };
+
+  /** Carga el chat completo de un reporte (tienda o viaje). */
+  const verChatReportado = async (rep: any) => {
+    const coleccion: 'chats_tienda' | 'chats' | null = rep.chatId
+      ? rep.chatColeccion === 'chats'
+        ? 'chats'
+        : 'chats_tienda'
+      : rep.viajeId
+        ? 'chats'
+        : null;
+    const chatId: string | undefined = rep.chatId || rep.viajeId;
+    if (!coleccion || !chatId) return;
+    setChatReportado({ titulo: rep.acusadoNombre || 'Chat reportado', mensajes: [], cargando: true });
+    try {
+      const snap = await getDocs(
+        query(collection(db, coleccion, chatId, 'mensajes'), orderBy('createdAt', 'asc'), limit(200))
+      );
+      setChatReportado({
+        titulo: `${coleccion === 'chats' ? 'Viaje' : 'Chat de tienda'} · ${rep.acusadoNombre || ''}`,
+        cargando: false,
+        mensajes: snap.docs.map((d) => {
+          const m = d.data() as any;
+          const ms = m.createdAt?.seconds ? m.createdAt.seconds * 1000 : 0;
+          return {
+            id: d.id,
+            quien: m.tipo === 'sistema' ? 'Sistema' : m.senderNombre || 'Usuario',
+            texto: m.texto || (m.imageUrl ? '📷 Imagen' : ''),
+            fecha: ms ? new Date(ms).toLocaleString('es-PE') : '',
+          };
+        }),
+      });
+    } catch {
+      setChatReportado(null);
+      mostrarAlerta('Error', 'No se pudo cargar el chat reportado.');
     }
   };
 
@@ -896,8 +1155,63 @@ export default function AdminDashboardScreen() {
     return { hora: `${key}:00`, cant };
   }).filter((item) => item.cant > 0);
 
+  const soporteSinAtender = mensajesSoporte.filter((m) => !m.atendido && !m.eliminado).length;
+  const pestanasAdmin: { id: AdminTab; etiqueta: string; color: string; urgente?: boolean }[] = [
+    { id: 'despacho', etiqueta: `🛵 Despacho (${solicitudesAbiertas.length})`, color: '#16a34a' },
+    {
+      id: 'membresias',
+      etiqueta: `💳 Pagos (${solicitudesMembresia.length})`,
+      color: '#059669',
+      urgente: solicitudesMembresia.length > 0,
+    },
+    {
+      id: 'flash',
+      etiqueta: `⚡ Flash (${solicitudesFlash.length})`,
+      color: '#d97706',
+      urgente: solicitudesFlash.length > 0,
+    },
+    {
+      id: 'alertas',
+      etiqueta: `🚨 Alertas (${alertasPendientes.length})`,
+      color: '#dc2626',
+      urgente: alertasPendientes.length > 0,
+    },
+    { id: 'equipo', etiqueta: `👥 Cuentas (${choferesPendientes.length})`, color: '#111827' },
+    {
+      id: 'soporte',
+      etiqueta: `💬 Soporte (${soporteSinAtender})`,
+      color: '#0284c7',
+      urgente: soporteSinAtender > 0,
+    },
+    { id: 'metricas', etiqueta: '📊 Métricas', color: '#0d9488' },
+    ...(esSuperAdmin ? [{ id: 'config' as AdminTab, etiqueta: '🔑 Mi QR', color: '#7c3aed' }] : []),
+  ];
+
+  // Cobranza: tiendas y choferes por estado de plan (los que vencen primero arriba)
+  const esCuentaCobrable = (u: any) => u.rol === 'tienda' || u.rol === 'chofer';
+  const conteoCobranza = {
+    porVencer: todosUsuarios.filter(
+      (u) => esCuentaCobrable(u) && estadoPlan(u).tipo === 'por_vencer'
+    ).length,
+    vencidos: todosUsuarios.filter((u) => esCuentaCobrable(u) && estadoPlan(u).tipo === 'vencido')
+      .length,
+  };
+
+  const tiendasVerificadas = todosUsuarios.filter(
+    (u) => u.rol === 'tienda' && esCuentaVerificada(u)
+  ).length;
+  const choferesVerificados = todosUsuarios.filter(
+    (u) => u.rol === 'chofer' && esCuentaVerificada(u)
+  ).length;
+
   const usuariosFiltrados = todosUsuarios.filter((u) => {
     if (u.id === user?.uid) return false;
+    if (filtroCuentas === 'tiendas' && u.rol !== 'tienda') return false;
+    if (filtroCuentas === 'choferes' && u.rol !== 'chofer') return false;
+    if (filtroCuentas === 'por_vencer' && !(esCuentaCobrable(u) && estadoPlan(u).tipo === 'por_vencer'))
+      return false;
+    if (filtroCuentas === 'vencidos' && !(esCuentaCobrable(u) && estadoPlan(u).tipo === 'vencido'))
+      return false;
     const q = busquedaUsuario.toLowerCase().trim();
     if (!q) return true;
     return (
@@ -906,6 +1220,11 @@ export default function AdminDashboardScreen() {
       (u.placa || '').toLowerCase().includes(q)
     );
   });
+
+  const cuentasVisibles =
+    filtroCuentas === 'por_vencer' || filtroCuentas === 'vencidos'
+      ? [...usuariosFiltrados].sort((a, b) => estadoPlan(a).dias - estadoPlan(b).dias)
+      : usuariosFiltrados;
 
   return (
     <View style={{ flex: 1, backgroundColor: '#f9fafb' }}>
@@ -943,182 +1262,81 @@ export default function AdminDashboardScreen() {
           </View>
         </View>
 
+        {/* Pulso del pueblo: actividad real de hoy y de los últimos 7 días */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          style={{ backgroundColor: '#f3f4f6', borderRadius: 12, paddingVertical: 3 }}
-          contentContainerStyle={{ paddingHorizontal: 6, gap: 3 }}
+          contentContainerStyle={{ gap: 8, paddingBottom: 10 }}
         >
-          <Pressable
-            onPress={() => setTab('despacho')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'despacho' ? '#16a34a' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'despacho' ? '#fff' : '#4b5563',
-              }}
-            >
-              Despacho ({solicitudesAbiertas.length})
+          {[
+            { icono: '🛵', titulo: 'Pedidos moto', hoy: pulsoHoy.pedidos, semana: pulsoSemana.pedidos },
+            { icono: '🛒', titulo: 'Reservas', hoy: pulsoHoy.reservas, semana: pulsoSemana.reservas },
+            { icono: '📢', titulo: 'Avisos Mural', hoy: pulsoHoy.avisos, semana: pulsoSemana.avisos },
+          ].map((t) => (
+            <View key={t.titulo} style={estilosPanel.pulsoCard}>
+              <Text style={estilosPanel.pulsoTitulo}>
+                {t.icono} {t.titulo}
+              </Text>
+              <Text style={estilosPanel.pulsoNumero}>{t.hoy ?? '–'}</Text>
+              <Text style={estilosPanel.pulsoSub}>hoy · {t.semana ?? '–'} en 7 días</Text>
+            </View>
+          ))}
+          <View style={[estilosPanel.pulsoCard, { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' }]}>
+            <Text style={estilosPanel.pulsoTitulo}>🛡️ Verificados</Text>
+            <Text style={estilosPanel.pulsoNumero}>{tiendasVerificadas}</Text>
+            <Text style={estilosPanel.pulsoSub}>
+              negocios · {choferesVerificados} choferes
             </Text>
-          </Pressable>
-
+          </View>
           <Pressable
-            onPress={() => setTab('membresias')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'membresias' ? '#059669' : 'transparent',
-            }}
+            onPress={cargarPulso}
+            disabled={cargandoPulso}
+            style={[estilosPanel.pulsoCard, { justifyContent: 'center', alignItems: 'center', minWidth: 76 }]}
           >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'membresias' ? '#fff' : '#4b5563',
-              }}
-            >
-              Pagos ({solicitudesMembresia.length})
-            </Text>
+            {cargandoPulso ? (
+              <ActivityIndicator color="#059669" />
+            ) : (
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#059669' }}>↻ Actualizar</Text>
+            )}
           </Pressable>
+        </ScrollView>
 
-          <Pressable
-            onPress={() => setTab('flash')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'flash' ? '#d97706' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'flash' ? '#fff' : '#4b5563',
-              }}
-            >
-              Flash ({solicitudesFlash.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setTab('alertas')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'alertas' ? '#dc2626' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'alertas' ? '#fff' : '#4b5563',
-              }}
-            >
-              Alertas ({alertasPendientes.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setTab('equipo')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'equipo' ? '#111827' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'equipo' ? '#fff' : '#4b5563',
-              }}
-            >
-              Cuentas ({choferesPendientes.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setTab('soporte')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'soporte' ? '#0284c7' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'soporte' ? '#fff' : '#4b5563',
-              }}
-            >
-              Soporte ({mensajesSoporte.filter((m) => !m.atendido && !m.eliminado).length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setTab('metricas')}
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 9,
-              borderRadius: 9,
-              alignItems: 'center',
-              backgroundColor: tab === 'metricas' ? '#0d9488' : 'transparent',
-            }}
-          >
-            <Text
-              style={{
-                fontWeight: '800',
-                fontSize: 11,
-                color: tab === 'metricas' ? '#fff' : '#4b5563',
-              }}
-            >
-              Métricas
-            </Text>
-          </Pressable>
-
-          {esSuperAdmin && (
-            <Pressable
-              onPress={() => setTab('config')}
-              style={{
-                paddingHorizontal: 14,
-                paddingVertical: 9,
-                borderRadius: 9,
-                alignItems: 'center',
-                backgroundColor: tab === 'config' ? '#7c3aed' : 'transparent',
-              }}
-            >
-              <Text
+        {/* Pestañas en cuadrícula: todas visibles en un celular angosto, sin deslizar */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {pestanasAdmin.map((t) => {
+            const activa = tab === t.id;
+            return (
+              <Pressable
+                key={t.id}
+                onPress={() => setTab(t.id)}
                 style={{
-                  fontWeight: '800',
-                  fontSize: 11,
-                  color: tab === 'config' ? '#fff' : '#4b5563',
+                  flexGrow: 1,
+                  flexBasis: '30%',
+                  minHeight: 44,
+                  paddingHorizontal: 8,
+                  paddingVertical: 8,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: activa ? t.color : '#f3f4f6',
+                  borderWidth: t.urgente && !activa ? 1.5 : 0,
+                  borderColor: '#dc2626',
                 }}
               >
-                Mi QR
-              </Text>
-            </Pressable>
-          )}
-        </ScrollView>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontWeight: '800',
+                    fontSize: 13,
+                    color: activa ? '#fff' : t.urgente ? '#b91c1c' : '#374151',
+                  }}
+                >
+                  {t.etiqueta}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {loading ? (
@@ -1683,6 +1901,13 @@ export default function AdminDashboardScreen() {
             alertasReportes.map((rep) => {
               const esReincidencia = rep.tipo === 'cancelaciones_reiteradas';
               const estaResuelto = rep.estado === 'resuelto';
+              const acusado = todosUsuarios.find((u) => u.id === rep.acusadoUid);
+              const acusadoBloqueado = estaBloqueado(acusado);
+              const mensajesEvidencia: string[] = Array.isArray(rep.mensajesSnapshot)
+                ? rep.mensajesSnapshot
+                : [];
+              const tieneChat = Boolean(rep.chatId || rep.viajeId);
+              const abierto = Boolean(reportesAbiertos[rep.id]);
               return (
                 <View
                   key={rep.id}
@@ -1703,25 +1928,28 @@ export default function AdminDashboardScreen() {
                   <View
                     style={{
                       flexDirection: 'row',
+                      flexWrap: 'wrap',
                       justifyContent: 'space-between',
                       alignItems: 'center',
+                      gap: 6,
                       marginBottom: 4,
                     }}
                   >
                     <Text
                       style={{
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: '900',
                         color: esReincidencia ? '#dc2626' : '#b45309',
+                        flexShrink: 1,
                       }}
                     >
                       {esReincidencia
                         ? `⚠️ REINCIDENCIA (${rep.cancelacionesAcumuladas || '>3'} CANCELACIONES)`
-                        : '🚨 REPORTE DE VIAJE'}
+                        : ETIQUETA_REPORTE[rep.tipo] || '🚨 REPORTE DE VIAJE'}
                     </Text>
                     <Text
                       style={{
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: '800',
                         color: estaResuelto ? '#059669' : '#dc2626',
                       }}
@@ -1737,41 +1965,132 @@ export default function AdminDashboardScreen() {
                     {rep.motivo}
                   </Text>
 
-                  {!estaResuelto && (
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                  {rep.reportanteNombre ? (
+                    <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }}>
+                      Reportado por: {rep.reportanteNombre}
+                    </Text>
+                  ) : null}
+                  {acusadoBloqueado ? (
+                    <Text style={{ fontSize: 12, color: '#b91c1c', fontWeight: '800', marginTop: 4 }}>
+                      🚫 Cuenta sancionada {textoBloqueo(acusado)}
+                    </Text>
+                  ) : null}
+
+                  {mensajesEvidencia.length > 0 && (
+                    <View style={{ marginTop: 10 }}>
                       <Pressable
-                        onPress={() => resolverReporte(rep.id)}
-                        style={{
-                          flex: 1,
-                          backgroundColor: '#059669',
-                          paddingVertical: 10,
-                          borderRadius: 10,
-                          alignItems: 'center',
-                        }}
+                        onPress={() =>
+                          setReportesAbiertos((prev) => ({ ...prev, [rep.id]: !prev[rep.id] }))
+                        }
                       >
-                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                          ✓ Marcar resuelto
+                        <Text style={{ color: '#0284c7', fontWeight: '800', fontSize: 12 }}>
+                          {abierto ? '▲ Ocultar' : '▼ Ver'} últimos {mensajesEvidencia.length} mensajes
+                          guardados como evidencia
                         </Text>
                       </Pressable>
-                      {rep.acusadoUid && rep.acusadoUid !== 'desconocido' && (
-                        <Pressable
-                          onPress={() => suspenderUsuario24h(rep)}
+                      {abierto && (
+                        <View
                           style={{
-                            flex: 1,
-                            backgroundColor: '#fee2e2',
-                            paddingVertical: 10,
+                            marginTop: 6,
+                            backgroundColor: '#f9fafb',
                             borderRadius: 10,
-                            alignItems: 'center',
-                            flexDirection: 'row',
-                            justifyContent: 'center',
+                            padding: 10,
                             gap: 4,
                           }}
                         >
-                          <Ban color="#dc2626" size={14} />
-                          <Text style={{ color: '#dc2626', fontWeight: '800', fontSize: 12 }}>
-                            Suspender 24h
+                          {mensajesEvidencia.map((linea, idx) => (
+                            <Text key={idx} style={{ fontSize: 14, color: '#374151', lineHeight: 20 }}>
+                              {linea}
+                            </Text>
+                          ))}
+                        </View>
+                      )}
+                    </View>
+                  )}
+
+                  {tieneChat && (
+                    <Pressable
+                      onPress={() => verChatReportado(rep)}
+                      style={{
+                        marginTop: 10,
+                        backgroundColor: '#e0f2fe',
+                        minHeight: 44,
+                        justifyContent: 'center',
+                        borderRadius: 12,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ color: '#0369a1', fontWeight: '800', fontSize: 14 }}>
+                        💬 Ver chat completo
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  {!estaResuelto && (
+                    <Pressable
+                      onPress={() => resolverReporte(rep.id)}
+                      style={{
+                        marginTop: 10,
+                        backgroundColor: '#059669',
+                        minHeight: 44,
+                        justifyContent: 'center',
+                        borderRadius: 12,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                        ✓ Marcar resuelto (sin sanción)
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  {rep.acusadoUid && rep.acusadoUid !== 'desconocido' && (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      {acusadoBloqueado ? (
+                        <Pressable
+                          onPress={() =>
+                            sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, 'quitar')
+                          }
+                          style={estiloBotonSancion('#ecfdf5')}
+                        >
+                          <Text style={{ color: '#047857', fontWeight: '800', fontSize: 12 }}>
+                            ✓ Quitar sanción
                           </Text>
                         </Pressable>
+                      ) : (
+                        <>
+                          <Pressable
+                            onPress={() =>
+                              sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, '24h', rep.id)
+                            }
+                            style={estiloBotonSancion('#fef3c7')}
+                          >
+                            <Text style={{ color: '#92400e', fontWeight: '800', fontSize: 12 }}>
+                              Suspender 24h
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() =>
+                              sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, '7d', rep.id)
+                            }
+                            style={estiloBotonSancion('#fee2e2')}
+                          >
+                            <Text style={{ color: '#b91c1c', fontWeight: '800', fontSize: 12 }}>
+                              Suspender 7 días
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() =>
+                              sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, 'permanente', rep.id)
+                            }
+                            style={estiloBotonSancion('#dc2626')}
+                          >
+                            <Ban color="#fff" size={13} />
+                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                              Bloquear cuenta
+                            </Text>
+                          </Pressable>
+                        </>
                       )}
                     </View>
                   )}
@@ -1876,8 +2195,56 @@ export default function AdminDashboardScreen() {
             />
           </View>
 
-          {usuariosFiltrados.map((u) => {
+          {/* Filtros de cobranza en 1 toque */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+            {(
+              [
+                { id: 'todos', etiqueta: 'Todos', fondo: '#111827' },
+                { id: 'tiendas', etiqueta: '🛒 Tiendas', fondo: '#0284c7' },
+                { id: 'choferes', etiqueta: '🛵 Choferes', fondo: '#16a34a' },
+                {
+                  id: 'por_vencer',
+                  etiqueta: `⚠️ Vence pronto (${conteoCobranza.porVencer})`,
+                  fondo: '#d97706',
+                },
+                {
+                  id: 'vencidos',
+                  etiqueta: `🔴 Vencidos (${conteoCobranza.vencidos})`,
+                  fondo: '#dc2626',
+                },
+              ] as { id: FiltroCuentas; etiqueta: string; fondo: string }[]
+            ).map((f) => {
+              const activo = filtroCuentas === f.id;
+              return (
+                <Pressable
+                  key={f.id}
+                  onPress={() => setFiltroCuentas(f.id)}
+                  style={[
+                    estilosPanel.filtroChip,
+                    { backgroundColor: activo ? f.fondo : '#fff', borderWidth: 1, borderColor: activo ? f.fondo : '#e5e7eb' },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{ fontWeight: '800', fontSize: 13, color: activo ? '#fff' : '#374151' }}
+                  >
+                    {f.etiqueta}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {cuentasVisibles.length === 0 ? (
+            <Text style={{ color: '#9ca3af', textAlign: 'center', marginVertical: 20 }}>
+              No hay cuentas en este filtro.
+            </Text>
+          ) : null}
+
+          {cuentasVisibles.map((u) => {
             const esMod = Boolean(u.esAyudante || u.rol === 'moderador');
+            const plan = estadoPlan(u);
+            const procesando = cuentaProcesando === u.id;
             const perms = u.permisos || {
               aprobarMembresias: true,
               aprobarFlash: true,
@@ -1899,12 +2266,14 @@ export default function AdminDashboardScreen() {
                 <View
                   style={{
                     flexDirection: 'row',
+                    flexWrap: 'wrap',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    gap: 8,
                   }}
                 >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
+                  <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 150 }}>
+                    <Text style={{ fontWeight: '800', fontSize: 16, color: '#111827' }}>
                       {u.nombreTienda || u.nombre || 'Usuario'}
                     </Text>
                     <Text style={{ fontSize: 12, color: '#6b7280' }}>
@@ -1935,6 +2304,151 @@ export default function AdminDashboardScreen() {
                   )}
                 </View>
 
+                {/* Cobranza rápida: estado del plan y renovación en 1 toque */}
+                {esCuentaCobrable(u) && !esMod && (
+                  <View style={{ marginTop: 4 }}>
+                    <View style={[estilosPanel.etiquetaPlan, { backgroundColor: plan.fondo }]}>
+                      <Text style={{ color: plan.color, fontWeight: '900', fontSize: 14 }}>
+                        {plan.texto}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 6 }}>
+                      Plan: {ETIQUETA_PLAN[u.plan || 'gratis'] || u.plan}
+                      {u.rol === 'tienda' ? ` · Flash disponibles: ${u.flashGratisMes || 0}` : ''}
+                      {typeof u.fechaVencimiento === 'number' && u.fechaVencimiento > 0
+                        ? ` · Vence: ${new Date(u.fechaVencimiento).toLocaleDateString('es-PE')}`
+                        : ''}
+                    </Text>
+
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#374151', marginTop: 10 }}>
+                      Pagó por Yape → renovar:
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      <Pressable
+                        disabled={procesando}
+                        onPress={() => renovarDias(u, 7)}
+                        style={[estiloBotonSancion('#d1fae5'), procesando && { opacity: 0.5 }]}
+                      >
+                        <Text style={{ color: '#065f46', fontWeight: '900', fontSize: 14 }}>+7 días</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={procesando}
+                        onPress={() => renovarDias(u, 30)}
+                        style={[estiloBotonSancion('#059669'), procesando && { opacity: 0.5 }]}
+                      >
+                        <Text style={{ color: '#fff', fontWeight: '900', fontSize: 14 }}>+30 días</Text>
+                      </Pressable>
+                      {u.rol === 'tienda' && (
+                        <Pressable
+                          disabled={procesando}
+                          onPress={() => sumarFlash(u)}
+                          style={[estiloBotonSancion('#fef3c7'), procesando && { opacity: 0.5 }]}
+                        >
+                          <Text style={{ color: '#92400e', fontWeight: '900', fontSize: 14 }}>
+                            +24h Flash
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#374151', marginTop: 10 }}>
+                      Cambiar plan:
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+                      {(['gratis', 'plata', 'oro'] as PlanAdmin[]).map((pl) => {
+                        const activo = (u.plan || 'gratis') === pl;
+                        return (
+                          <Pressable
+                            key={pl}
+                            disabled={procesando || activo}
+                            onPress={() => ponerPlan(u, pl)}
+                            style={[
+                              estiloBotonSancion(activo ? '#111827' : '#f3f4f6'),
+                              { minWidth: 0 },
+                              procesando && { opacity: 0.5 },
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                color: activo ? '#fff' : '#374151',
+                                fontWeight: '800',
+                                fontSize: 13,
+                              }}
+                            >
+                              {ETIQUETA_PLAN[pl]}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {procesando ? (
+                      <ActivityIndicator color="#059669" style={{ marginTop: 6 }} />
+                    ) : null}
+                  </View>
+                )}
+
+                {/* Confianza y sanciones: sello verificado (tiendas/choferes) y bloqueos */}
+                {!esMod && (
+                  <View style={{ marginTop: 10, gap: 6 }}>
+                    <Text style={{ fontSize: 12, color: '#6b7280' }}>
+                      {esCuentaVerificada(u) ? '🛡️ Verificado en la zona' : '⚠️ Sin verificar'}
+                      {estaBloqueado(u) ? ` · 🚫 Sancionado ${textoBloqueo(u)}` : ''}
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {(u.rol === 'tienda' || u.rol === 'chofer') && (
+                        <Pressable
+                          onPress={() => alternarVerificacion(u)}
+                          style={estiloBotonSancion(esCuentaVerificada(u) ? '#f3f4f6' : '#ecfdf5')}
+                        >
+                          <Text
+                            style={{
+                              color: esCuentaVerificada(u) ? '#374151' : '#047857',
+                              fontWeight: '800',
+                              fontSize: 12,
+                            }}
+                          >
+                            {esCuentaVerificada(u) ? 'Quitar sello' : '🛡️ Verificar'}
+                          </Text>
+                        </Pressable>
+                      )}
+                      {estaBloqueado(u) ? (
+                        <Pressable
+                          onPress={() =>
+                            sancionarUsuario(u.id, u.nombreTienda || u.nombre, 'quitar')
+                          }
+                          style={estiloBotonSancion('#ecfdf5')}
+                        >
+                          <Text style={{ color: '#047857', fontWeight: '800', fontSize: 12 }}>
+                            ✓ Desbloquear
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <>
+                          <Pressable
+                            onPress={() => sancionarUsuario(u.id, u.nombreTienda || u.nombre, '7d')}
+                            style={estiloBotonSancion('#fee2e2')}
+                          >
+                            <Text style={{ color: '#b91c1c', fontWeight: '800', fontSize: 12 }}>
+                              Suspender 7 días
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() =>
+                              sancionarUsuario(u.id, u.nombreTienda || u.nombre, 'permanente')
+                            }
+                            style={estiloBotonSancion('#dc2626')}
+                          >
+                            <Ban color="#fff" size={13} />
+                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                              Bloquear
+                            </Text>
+                          </Pressable>
+                        </>
+                      )}
+                    </View>
+                  </View>
+                )}
                 {esMod && esSuperAdmin && (
                   <View
                     style={{
@@ -2646,6 +3160,74 @@ export default function AdminDashboardScreen() {
         </ScrollView>
       )}
 
+      {/* Modal: chat completo de un reporte */}
+      <Modal
+        visible={!!chatReportado}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setChatReportado(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
+          <View
+            style={{
+              backgroundColor: '#fff',
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              padding: 18,
+              maxHeight: '85%',
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 10,
+              }}
+            >
+              <Text style={{ fontSize: 16, fontWeight: '900', color: '#111827', flex: 1 }}>
+                {chatReportado?.titulo}
+              </Text>
+              <Pressable
+                onPress={() => setChatReportado(null)}
+                hitSlop={8}
+                style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X color="#6b7280" size={24} />
+              </Pressable>
+            </View>
+            {chatReportado?.cargando ? (
+              <ActivityIndicator color="#059669" style={{ marginVertical: 30 }} />
+            ) : (
+              <ScrollView contentContainerStyle={{ gap: 8, paddingBottom: 20 }}>
+                {chatReportado?.mensajes.length === 0 ? (
+                  <Text style={{ color: '#9ca3af', textAlign: 'center', marginVertical: 20 }}>
+                    Este chat no tiene mensajes.
+                  </Text>
+                ) : (
+                  chatReportado?.mensajes.map((m) => (
+                    <View
+                      key={m.id}
+                      style={{ backgroundColor: '#f9fafb', borderRadius: 10, padding: 10 }}
+                    >
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#111827' }}>
+                        {m.quien}
+                      </Text>
+                      {m.fecha ? (
+                        <Text style={{ fontSize: 11, color: '#9ca3af' }}>{m.fecha}</Text>
+                      ) : null}
+                      <Text style={{ fontSize: 15, color: '#374151', marginTop: 4, lineHeight: 21 }}>
+                        {m.texto}
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+
       {/* Modal ampliar imagen */}
       <Modal
         visible={!!modalImagen}
@@ -2699,3 +3281,35 @@ const inputStyle = {
   fontSize: 14,
   color: '#111827',
 } as any;
+
+// Estilos del Panel Admin pensados para celulares Android angostos
+const estilosPanel = StyleSheet.create({
+  pulsoCard: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    minWidth: 118,
+  },
+  pulsoTitulo: { fontSize: 12, fontWeight: '800', color: '#374151' },
+  pulsoNumero: { fontSize: 24, fontWeight: '900', color: '#111827', marginTop: 2 },
+  pulsoSub: { fontSize: 11, color: '#6b7280', fontWeight: '600' },
+  filtroChip: {
+    flexGrow: 1,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  etiquetaPlan: {
+    alignSelf: 'flex-start',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 8,
+  },
+});

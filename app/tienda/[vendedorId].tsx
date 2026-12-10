@@ -37,6 +37,8 @@ import {
   textoStock,
 } from '@/lib/productos';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import { SelloConfianza } from '@/components/SelloConfianza';
+import { guardarRutaRetorno } from '@/lib/navegacion';
 
 interface Producto {
   id: string;
@@ -61,6 +63,7 @@ interface InfoTienda {
   tiendaAbierta?: boolean;
   plan?: string;
   nombre?: string;
+  estadoVerificacion?: string;
 }
 
 const tienePrecio = (p: Producto) => p.precio != null && p.precio > 0;
@@ -285,10 +288,15 @@ export default function StoreProfileScreen() {
               </View>
             ) : null}
 
+            {/* Escudo anti-estafas: verificado por el Admin o aviso de pago contra entrega */}
+            <View style={{ marginTop: 10 }}>
+              <SelloConfianza perfil={info} />
+            </View>
+
             <View style={styles.infoRow}>
               <ShieldCheck color="#059669" size={15} />
               <Text style={{ color: '#065f46', fontSize: 12, fontWeight: '700' }}>
-                Coordinación segura por chat interno
+                Coordina por el chat de TamboRuta y paga al recibir
               </Text>
             </View>
 
@@ -306,7 +314,11 @@ export default function StoreProfileScreen() {
             {/* Llegó por un enlace compartido sin cuenta: invitar a entrar para pedir */}
             {!uid && (
               <Pressable
-                onPress={() => router.push('/(auth)/login' as any)}
+                onPress={() => {
+                  // Después de entrar, vuelve a esta misma tienda (enlace compartido)
+                  if (vendedorId) guardarRutaRetorno(`/tienda/${vendedorId}`);
+                  router.push('/(auth)/login' as any);
+                }}
                 style={styles.btnContactar}
               >
                 <MessageCircle color="#fff" size={18} />

@@ -115,3 +115,93 @@ export async function extenderMembresia(
     return fechaVencimiento;
   });
 }
+
+// ---------------------------------------------------------------------------
+// Cobranza rápida desde el Panel Admin
+// ---------------------------------------------------------------------------
+export type PlanAdmin = 'gratis' | 'plata' | 'oro';
+
+export const ETIQUETA_PLAN: Record<string, string> = {
+  gratis: 'Gratis',
+  plata: '🥈 Plata',
+  platino: '💠 Platino',
+  oro: '🥇 Oro',
+  premium: '💎 Premium',
+};
+
+export interface EstadoPlan {
+  tipo: 'activo' | 'por_vencer' | 'vencido';
+  dias: number;
+  texto: string;
+  color: string;
+  fondo: string;
+}
+
+/** Etiqueta de color para la lista de cobranza: activo, vence pronto (≤ 3 días) o vencido/gratis. */
+export function estadoPlan(
+  u: { fechaVencimiento?: unknown; plan?: string | null } | null | undefined,
+  ahora: number = Date.now()
+): EstadoPlan {
+  const fecha = typeof u?.fechaVencimiento === 'number' ? u.fechaVencimiento : 0;
+  const dias = fecha > ahora ? Math.ceil((fecha - ahora) / DIA_MS) : 0;
+
+  if (!fecha || fecha <= ahora) {
+    return {
+      tipo: 'vencido',
+      dias: 0,
+      texto: u?.plan === 'gratis' || !u?.plan ? '🔴 Gratis / Sin plan pagado' : '🔴 Vencido',
+      color: '#b91c1c',
+      fondo: '#fee2e2',
+    };
+  }
+  if (dias <= 3) {
+    return {
+      tipo: 'por_vencer',
+      dias,
+      texto: `⚠️ Vence pronto (queda${dias === 1 ? '' : 'n'} ${dias} día${dias === 1 ? '' : 's'})`,
+      color: '#92400e',
+      fondo: '#fef3c7',
+    };
+  }
+  return {
+    tipo: 'activo',
+    dias,
+    texto: `Activo (quedan ${dias} días)`,
+    color: '#065f46',
+    fondo: '#d1fae5',
+  };
+}
+
+/**
+ * Cambia solo el NIVEL del plan (límites de productos, prioridad y cupos Flash),
+ * sin tocar la fecha de vencimiento. Uso del Admin (firestore.rules: staff).
+ */
+export async function cambiarPlan(uid: string, plan: PlanAdmin): Promise<void> {
+  const ref = doc(db, 'usuarios', uid);
+  const { limiteProductos, prioridadSegundos, flashGratisMes } = calcularParametrosPlan(plan);
+  await runTransaction(db, async (tx) => {
+    tx.set(
+      ref,
+      {
+        plan,
+        limiteProductos,
+        prioridadSegundos,
+        flashGratisMes,
+        ventaja3Seg: plan === 'oro',
+      },
+      { merge: true }
+    );
+  });
+}
+
+/** Suma cupos de Flash (cada cupo = 1 producto destacado 24 h). Uso del Admin. */
+export async function darCuposFlash(uid: string, cantidad = 1): Promise<number> {
+  const ref = doc(db, 'usuarios', uid);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const actual = Number((snap.exists() ? snap.data() : {})?.flashGratisMes || 0);
+    const nuevo = Math.max(0, actual) + Math.max(1, cantidad);
+    tx.set(ref, { flashGratisMes: nuevo }, { merge: true });
+    return nuevo;
+  });
+}

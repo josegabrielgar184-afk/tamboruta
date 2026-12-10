@@ -26,6 +26,7 @@ import {
   deleteDoc,
   serverTimestamp,
   getDocs,
+  increment,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -180,6 +181,10 @@ export default function ReservasScreen() {
   const { reproducir } = useSoundAlerta();
   // null = aún no llegó la primera carga real (no avisar pedidos que ya existían)
   const pendientesConocidosRef = useRef<Set<string> | null>(null);
+  // Chats con mensajes sin leer de clientes (chats_tienda.noLeidosTienda)
+  const [chatsSinLeer, setChatsSinLeer] = useState<
+    { id: string; clienteUid: string; clienteNombre: string; noLeidos: number; ultimoMensaje?: string }[]
+  >([]);
   const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
@@ -239,6 +244,40 @@ export default function ReservasScreen() {
     );
     return () => unsub();
   }, [uid, reproducir]);
+
+  useEffect(() => {
+    if (!uid) return;
+    const qChats = query(collection(db, 'chats_tienda'), where('tiendaUid', '==', uid));
+    const unsub = onSnapshot(
+      qChats,
+      (snap) => {
+        const lista: typeof chatsSinLeer = [];
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          const n = Number(data.noLeidosTienda || 0);
+          if (n > 0) {
+            lista.push({
+              id: d.id,
+              clienteUid: data.clienteUid,
+              clienteNombre: data.clienteNombre || 'Cliente',
+              noLeidos: n,
+              ultimoMensaje: data.ultimoMensaje,
+            });
+          }
+        });
+        lista.sort((a, b) => b.noLeidos - a.noLeidos);
+        setChatsSinLeer(lista);
+      },
+      () => setChatsSinLeer([])
+    );
+    return () => unsub();
+  }, [uid]);
+
+  const noLeidosPorCliente: Record<string, number> = {};
+  chatsSinLeer.forEach((c) => {
+    noLeidosPorCliente[c.clienteUid] = (noLeidosPorCliente[c.clienteUid] ?? 0) + c.noLeidos;
+  });
+  const totalChatsSinLeer = chatsSinLeer.reduce((a, c) => a + c.noLeidos, 0);
 
   useEffect(() => {
     if (!uid) return;
@@ -319,6 +358,12 @@ export default function ReservasScreen() {
         leido: false,
         createdAt: serverTimestamp(),
       });
+      // El cliente verá "mensaje nuevo" en Mis Pedidos
+      await updateDoc(doc(db, 'chats_tienda', chatId), {
+        noLeidosCliente: increment(1),
+        ultimoMensaje: textoAviso.slice(0, 80),
+        ultimoMensajeEn: serverTimestamp(),
+      }).catch(() => {});
     } catch {}
   };
 
@@ -541,7 +586,7 @@ export default function ReservasScreen() {
                 color: tab === 'reservas' ? '#059669' : '#6b7280',
               }}
             >
-              📋 Tiques / Pedidos ({pedidosNuevos.length})
+              📋 Pedidos ({pedidosNuevos.length}){totalChatsSinLeer > 0 ? ` · 💬 ${totalChatsSinLeer}` : ''}
             </Text>
           </Pressable>
 
@@ -576,6 +621,35 @@ export default function ReservasScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 60 }}
           ListHeaderComponent={
+            <View>
+              {totalChatsSinLeer > 0 && (
+                <View style={styles.cajaSinLeer}>
+                  <Text style={styles.cajaSinLeerTitulo}>
+                    💬 Tienes {totalChatsSinLeer} mensaje{totalChatsSinLeer === 1 ? '' : 's'} sin leer
+                  </Text>
+                  {chatsSinLeer.slice(0, 5).map((c) => (
+                    <Pressable
+                      key={c.id}
+                      onPress={() => router.push(`/chat/tienda/${c.id}` as any)}
+                      style={styles.filaSinLeer}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontWeight: '800', color: '#111827', fontSize: 13 }}>
+                          {c.clienteNombre}
+                        </Text>
+                        {c.ultimoMensaje ? (
+                          <Text style={{ color: '#6b7280', fontSize: 12 }} numberOfLines={1}>
+                            {c.ultimoMensaje}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={styles.badgeRojo}>
+                        <Text style={styles.badgeRojoTxt}>{c.noLeidos}</Text>
+                      </View>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -594,7 +668,7 @@ export default function ReservasScreen() {
                     seccionPedidos === 'nuevos' && { color: '#fff' },
                   ]}
                 >
-                  Nuevos ({pedidosNuevos.length})
+                  {pedidosNuevos.length > 0 ? '🔴 ' : ''}Nuevos ({pedidosNuevos.length})
                 </Text>
               </Pressable>
               <Pressable
@@ -630,6 +704,7 @@ export default function ReservasScreen() {
                 </Text>
               </Pressable>
             </ScrollView>
+            </View>
           }
           ListEmptyComponent={
             <View style={{ alignItems: 'center', marginTop: 40 }}>
@@ -806,7 +881,7 @@ export default function ReservasScreen() {
                   <Pressable
                     onPress={() => abrirChatConCliente(item)}
                     style={{
-                      backgroundColor: '#e0f2fe',
+                      backgroundColor: noLeidosPorCliente[item.clienteUid] ? '#dc2626' : '#e0f2fe',
                       paddingHorizontal: 14,
                       paddingVertical: 11,
                       borderRadius: 12,
@@ -816,8 +891,21 @@ export default function ReservasScreen() {
                       gap: 5,
                     }}
                   >
-                    <MessageCircle color="#0284c7" size={16} />
-                    <Text style={{ color: '#0284c7', fontWeight: '800', fontSize: 12 }}>Chat</Text>
+                    <MessageCircle
+                      color={noLeidosPorCliente[item.clienteUid] ? '#fff' : '#0284c7'}
+                      size={16}
+                    />
+                    <Text
+                      style={{
+                        color: noLeidosPorCliente[item.clienteUid] ? '#fff' : '#0284c7',
+                        fontWeight: '800',
+                        fontSize: 12,
+                      }}
+                    >
+                      {noLeidosPorCliente[item.clienteUid]
+                        ? `Chat (${noLeidosPorCliente[item.clienteUid]})`
+                        : 'Chat'}
+                    </Text>
                   </Pressable>
                 </View>
               </View>
@@ -1131,6 +1219,33 @@ export default function ReservasScreen() {
 }
 
 const styles = StyleSheet.create({
+  cajaSinLeer: {
+    backgroundColor: '#fef2f2',
+    borderWidth: 1.5,
+    borderColor: '#fca5a5',
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 12,
+    gap: 8,
+  },
+  cajaSinLeerTitulo: { fontSize: 14, fontWeight: '900', color: '#991b1b' },
+  filaSinLeer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+  },
+  badgeRojo: {
+    backgroundColor: '#dc2626',
+    borderRadius: 12,
+    minWidth: 24,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    alignItems: 'center',
+  },
+  badgeRojoTxt: { color: '#fff', fontWeight: '900', fontSize: 12 },
   label: { fontSize: 14, fontWeight: '600', color: '#374151', marginBottom: 6, marginTop: 10 },
   input: {
     backgroundColor: '#f9fafb',

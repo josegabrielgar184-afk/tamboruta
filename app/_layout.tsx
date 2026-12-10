@@ -8,6 +8,7 @@ import { useAuthStore, APP_VERSION } from '@/store/useAuthStore';
 import { db } from '@/lib/firebase';
 import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 import { ModalVersion, OfflineBanner, useConnectividad } from '@/components/Modales';
+import { tomarRutaRetorno } from '@/lib/navegacion';
 import '../global.css';
 
 function compararVersiones(a: string, b: string): number {
@@ -91,7 +92,8 @@ export default function RootLayout() {
     if (!user && !enAuth && !esRutaPublica) {
       router.replace('/(auth)/login');
     } else if (user && enAuth) {
-      router.replace('/(tabs)');
+      // Si entró desde una tienda compartida, vuelve a esa tienda
+      router.replace((tomarRutaRetorno() || '/(tabs)') as any);
     }
   }, [user, listoParaEntrar, segments]);
 

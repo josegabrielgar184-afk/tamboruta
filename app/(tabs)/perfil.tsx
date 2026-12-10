@@ -72,6 +72,8 @@ import {
   migrarDatosPrivadosLegacy,
 } from "@/lib/verificaciones";
 import { useVerificacionesPendientes } from "@/hooks/useVerificacionesPendientes";
+import { esCuentaVerificada, estaBloqueado, textoBloqueo } from "@/lib/confianza";
+import { SelloConfianza } from "@/components/SelloConfianza";
 interface ChoferAliadoPerfil {
   id: string;
   nombre: string;
@@ -919,6 +921,28 @@ export default function PerfilScreen() {
       )}
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
+        {/* Cuenta sancionada por el Admin (firestore.rules también lo hace cumplir) */}
+        {estaBloqueado(perfil) && (
+          <View
+            style={{
+              backgroundColor: "#fef2f2",
+              borderWidth: 1.5,
+              borderColor: "#f87171",
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 12,
+            }}
+          >
+            <Text style={{ color: "#991b1b", fontWeight: "900", fontSize: 15 }}>
+              🚫 Tu cuenta está suspendida {textoBloqueo(perfil)}
+            </Text>
+            <Text style={{ color: "#7f1d1d", fontSize: 13, marginTop: 4 }}>
+              No puedes pedir, reservar, publicar ni escribir en chats de tienda. Si crees que es un
+              error, escribe a Soporte desde la Guía de Rutas.
+            </Text>
+          </View>
+        )}
+
         <View style={styles.userCard}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>
@@ -939,9 +963,11 @@ export default function PerfilScreen() {
                       : perfil?.rol === "chofer"
                         ? perfil?.estadoVerificacion === "pendiente"
                           ? "Chofer (Validando titularidad)"
-                          : "Chofer Verificado ✓"
+                          : esCuentaVerificada(perfil)
+                            ? "Chofer Verificado ✓"
+                            : "Chofer"
                         : perfil?.rol === "tienda"
-                          ? "Tienda Oficial"
+                          ? "Tienda"
                           : "Usuario / Pasajero"}
                 </Text>
               </View>
@@ -961,6 +987,19 @@ export default function PerfilScreen() {
             </View>
           </View>
         </View>
+
+        {/* Sello que ven los clientes en tu tienda o tus viajes */}
+        {(perfil?.rol === "tienda" || perfil?.rol === "chofer") && (
+          <View style={{ marginBottom: 12 }}>
+            <SelloConfianza perfil={perfil} />
+            {!esCuentaVerificada(perfil) ? (
+              <Text style={{ fontSize: 12, color: "#6b7280", marginTop: 6 }}>
+                Para obtener el sello 🛡️ Verificado, pide la revisión al equipo de TamboRuta desde
+                Soporte.
+              </Text>
+            ) : null}
+          </View>
+        )}
 
         {esUsuarioNormal && (
           <View style={styles.infoCard}>

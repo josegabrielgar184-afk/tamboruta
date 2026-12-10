@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { CheckCircle, ShieldCheck, Phone, Eye, EyeOff } from 'lucide-react-native';
 import { useAuthStore } from '@/store/useAuthStore';
+import { tomarRutaRetorno } from '@/lib/navegacion';
 import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 
 function mostrarAlerta(titulo: string, mensaje: string) {
@@ -67,7 +68,7 @@ export default function LoginScreen() {
       await loginConGoogle();
       const u = (useAuthStore.getState() as any)?.user;
       registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
-      router.replace('/(tabs)');
+      router.replace((tomarRutaRetorno() || '/(tabs)') as any);
     } catch (e: any) {
       setError(mensajeAuth(e));
     }
@@ -75,7 +76,7 @@ export default function LoginScreen() {
 
   const handleInvitado = () => {
     registrarMetrica('visita_sesion', true, true, 'invitado');
-    router.replace('/(tabs)');
+    router.replace((tomarRutaRetorno() || '/(tabs)') as any);
   };
 
   const handleSubmit = async () => {
@@ -101,7 +102,7 @@ export default function LoginScreen() {
         await registrar(email, password, { nombre, celular, caserio });
         const u = (useAuthStore.getState() as any)?.user;
         registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
-        router.replace('/(tabs)');
+        router.replace((tomarRutaRetorno() || '/(tabs)') as any);
       } catch (e: any) {
         setError(mensajeAuth(e));
       }
@@ -111,7 +112,7 @@ export default function LoginScreen() {
       await login(email, password);
       const u = (useAuthStore.getState() as any)?.user;
       registrarMetrica('visita_sesion', false, true, mapearRolMetrica(u?.rol));
-      router.replace('/(tabs)');
+      router.replace((tomarRutaRetorno() || '/(tabs)') as any);
     } catch (e: any) {
       setError(mensajeAuth(e));
     }

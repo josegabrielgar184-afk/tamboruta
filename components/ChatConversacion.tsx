@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, type ReactNode } from 'react';
 import {
   View,
   Text,
@@ -24,6 +24,7 @@ import {
   addDoc,
   updateDoc,
   serverTimestamp,
+  increment,
 } from 'firebase/firestore';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -47,6 +48,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useAudio } from '@/hooks/useAudio';
 import type { Usuario, Coordenada, Mensaje } from '@/types';
 import { MapaViaje } from '@/components/MapaZona';
+import { estaBloqueado, revisarMensajeChat, textoBloqueo } from '@/lib/confianza';
 
 export type ChatTipo = 'mural' | 'tienda' | 'viaje';
 
@@ -59,6 +61,16 @@ interface ChatConversacionProps {
   origen?: Coordenada | null;
   destino?: Coordenada | null;
   mostrarMapa?: boolean;
+  /** Contenido fijo bajo el encabezado (banner de seguridad, sello de confianza) */
+  bannerSuperior?: ReactNode;
+  /** Respuestas rápidas que se ENVÍAN en 1 toque (si no se pasan, solo rellenan el texto) */
+  respuestasRapidas?: string[];
+  /** Bloquea enlaces, celulares y apps externas en los mensajes de texto */
+  filtrarContactoExterno?: boolean;
+  /** Muestra el botón "⚑ Reportar problema / estafa" en el encabezado */
+  onReportar?: () => void;
+  /** Campos del documento del chat que cuentan mensajes sin leer de cada lado */
+  contadores?: { propio: string; otro: string };
 }
 
 const ZONA_DEFAULT = {
@@ -85,6 +97,11 @@ export function ChatConversacion({
   origen,
   destino,
   mostrarMapa = true,
+  bannerSuperior,
+  respuestasRapidas,
+  filtrarContactoExterno = false,
+  onReportar,
+  contadores,
 }: ChatConversacionProps) {
   const router = useRouter();
   const user = useAuthStore((s) => s.user) as Usuario | null;
@@ -100,6 +117,22 @@ export function ChatConversacion({
 
   const flatListRef = useRef<FlatList<Mensaje>>(null);
   const mountedRef = useRef(true);
+  const contadorPropio = contadores?.propio;
+  const contadorReiniciadoRef = useRef(false);
+  const contadorOtro = contadores?.otro;
+
+  // Al recibir un mensaje: suma 1 al contador "sin leer" del otro lado
+  const avisarMensajeNuevo = useCallback(
+    (resumen: string) => {
+      if (!contadorOtro || !chatId) return;
+      updateDoc(doc(db, chatCollection, chatId), {
+        [contadorOtro]: increment(1),
+        ultimoMensaje: resumen.slice(0, 80),
+        ultimoMensajeEn: serverTimestamp(),
+      }).catch(() => {});
+    },
+    [contadorOtro, chatId, chatCollection]
+  );
 
   const audio = useAudio();
 
@@ -139,6 +172,11 @@ export function ChatConversacion({
         });
 
         await Promise.all(updates);
+        if (contadorPropio && (updates.length > 0 || !contadorReiniciadoRef.current)) {
+          contadorReiniciadoRef.current = true;
+          // Abrir el chat = mensajes leídos: el contador propio vuelve a 0
+          updateDoc(doc(db, chatCollection, chatId), { [contadorPropio]: 0 }).catch(() => {});
+        }
         if (!mountedRef.current) return;
         setMensajes(lista);
         setLoading(false);
@@ -150,12 +188,27 @@ export function ChatConversacion({
       }
     );
     return unsub;
-  }, [chatId, user, chatCollection]);
+  }, [chatId, user, chatCollection, contadorPropio]);
 
   const enviarMensaje = useCallback(
     async (customTexto?: string, tipoMsg: 'texto' | 'audio' | 'imagen' = 'texto', audioUrl?: string) => {
       const mensajeFinal = customTexto || texto;
       if (!user || (!mensajeFinal.trim() && tipoMsg === 'texto') || !chatId || enviando) return;
+
+      if (estaBloqueado(user as any)) {
+        mostrarAlerta(
+          'Cuenta suspendida',
+          `No puedes enviar mensajes ${textoBloqueo(user as any)}. Si crees que es un error, escribe a Soporte.`
+        );
+        return;
+      }
+      if (filtrarContactoExterno && tipoMsg === 'texto') {
+        const revision = revisarMensajeChat(mensajeFinal);
+        if (!revision.valido) {
+          mostrarAlerta('Mensaje bloqueado por seguridad', revision.razon);
+          return;
+        }
+      }
 
       if (tipoMsg === 'texto' && !customTexto) setTexto('');
       setEnviando(true);
@@ -172,6 +225,7 @@ export function ChatConversacion({
           payload.audioUrl = audioUrl;
         }
         await addDoc(collection(db, chatCollection, chatId, 'mensajes'), payload);
+        avisarMensajeNuevo(tipoMsg === 'audio' ? '🎤 Nota de voz' : mensajeFinal.trim());
       } catch {
         if (mountedRef.current) {
           mostrarAlerta('Error', 'No se pudo enviar el mensaje. Revisa tu conexión.');
@@ -180,11 +234,15 @@ export function ChatConversacion({
         if (mountedRef.current) setEnviando(false);
       }
     },
-    [user, chatId, enviando, texto, chatCollection]
+    [user, chatId, enviando, texto, chatCollection, filtrarContactoExterno, avisarMensajeNuevo]
   );
 
   const enviarImagen = async () => {
     if (!user || !chatId || enviandoImagen) return;
+    if (estaBloqueado(user as any)) {
+      mostrarAlerta('Cuenta suspendida', `No puedes enviar mensajes ${textoBloqueo(user as any)}.`);
+      return;
+    }
     setEnviandoImagen(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -213,6 +271,7 @@ export function ChatConversacion({
         leido: false,
         createdAt: serverTimestamp(),
       });
+      avisarMensajeNuevo('📷 Foto');
     } catch (e: any) {
       if (mountedRef.current) {
         mostrarAlerta('Error', e?.message ?? 'No se pudo subir la imagen.');
@@ -315,12 +374,13 @@ export function ChatConversacion({
     );
   }
 
-  const mensajesRapidos = [
+  const mensajesRapidos = respuestasRapidas ?? [
     '📍 Estoy aquí',
     '👍 ¡Trato hecho!',
     '⏳ Un momento por favor',
     '❓ ¿Aún disponible?',
   ];
+  const enviarEnUnToque = Boolean(respuestasRapidas);
 
   const webContainerStyle =
     Platform.OS === 'web'
@@ -342,7 +402,14 @@ export function ChatConversacion({
             {subtitulo}
           </Text>
         </View>
+        {onReportar ? (
+          <Pressable onPress={onReportar} style={styles.reportarBtn} hitSlop={6}>
+            <Text style={styles.reportarTxt}>⚑ Reportar</Text>
+          </Pressable>
+        ) : null}
       </View>
+
+      {bannerSuperior ? <View style={styles.bannerSuperior}>{bannerSuperior}</View> : null}
 
       {/* Pestañas */}
       {mostrarMapa && (
@@ -412,11 +479,32 @@ export function ChatConversacion({
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickScroll}>
             {mensajesRapidos.map((t, idx) => (
-              <Pressable key={idx} onPress={() => setTexto(t)} style={styles.quickChip}>
-                <Text style={{ color: '#047857', fontSize: 11, fontWeight: '600' }}>{t}</Text>
+              <Pressable
+                key={idx}
+                onPress={() => (enviarEnUnToque ? enviarMensaje(t) : setTexto(t))}
+                disabled={enviarEnUnToque && enviando}
+                style={[
+                  styles.quickChip,
+                  enviarEnUnToque && styles.quickChipGrande,
+                  enviarEnUnToque && enviando && { opacity: 0.5 },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: '#047857',
+                    fontSize: enviarEnUnToque ? 13 : 11,
+                    fontWeight: enviarEnUnToque ? '800' : '600',
+                  }}
+                >
+                  {t}
+                </Text>
               </Pressable>
             ))}
           </ScrollView>
+
+          {enviando ? (
+            <Text style={styles.enviandoTxt}>Enviando...</Text>
+          ) : null}
 
           <View style={styles.inputRow}>
             <Pressable onPress={enviarImagen} disabled={enviandoImagen} style={styles.cameraBtn}>
@@ -454,8 +542,12 @@ export function ChatConversacion({
               style={styles.textInput}
             />
 
-            <Pressable onPress={() => enviarMensaje()} style={styles.sendBtn} disabled={enviando}>
-              <Send color="#fff" size={18} />
+            <Pressable
+              onPress={() => enviarMensaje()}
+              style={[styles.sendBtn, enviando && { opacity: 0.6 }]}
+              disabled={enviando}
+            >
+              {enviando ? <ActivityIndicator color="#fff" size={18} /> : <Send color="#fff" size={18} />}
             </Pressable>
           </View>
         </KeyboardAvoidingView>
@@ -498,6 +590,28 @@ export function ChatConversacion({
 }
 
 const styles = StyleSheet.create({
+  reportarBtn: {
+    backgroundColor: '#fee2e2',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  reportarTxt: { color: '#b91c1c', fontWeight: '800', fontSize: 12 },
+  bannerSuperior: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 12,
+    paddingBottom: 8,
+    gap: 6,
+  },
+  quickChipGrande: { paddingHorizontal: 14, paddingVertical: 9 },
+  enviandoTxt: {
+    color: '#9ca3af',
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'right',
+    paddingHorizontal: 14,
+    paddingBottom: 2,
+  },
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
