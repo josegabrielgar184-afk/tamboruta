@@ -12,7 +12,7 @@ export type RolMetrica = 'invitado' | 'cliente' | 'chofer' | 'vendedor' | 'admin
 
 const eventosEnSesion = new Set<string>();
 
-function getPartesPeru(): { fecha: string; hora: number } {
+export function getPartesPeru(): { fecha: string; hora: number } {
   const ahora = new Date();
   // Ajustar a hora de Perú (UTC-5) de forma consistente
   const utcMs = ahora.getTime() + ahora.getTimezoneOffset() * 60000;

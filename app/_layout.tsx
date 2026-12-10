@@ -9,6 +9,9 @@ import { db } from '@/lib/firebase';
 import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
 import { ModalVersion, OfflineBanner, useConnectividad } from '@/components/Modales';
 import { tomarRutaRetorno } from '@/lib/navegacion';
+import { registrarServiceWorker } from '@/lib/notificaciones';
+import { registrarVisitaUnica } from '@/lib/visitas';
+import { esUsuarioStaff } from '@/lib/admin';
 import '../global.css';
 
 function compararVersiones(a: string, b: string): number {
@@ -73,9 +76,21 @@ export default function RootLayout() {
 
   const listoParaEntrar = inicializado || forzarEntrada;
 
-  // Registrar visita por sesión una sola vez cuando ya cargó el estado de sesión
+  // Web: service worker desde el arranque (permite instalar la app y abrirla sin señal)
+  useEffect(() => {
+    registrarServiceWorker();
+  }, []);
+
+  // Visita ÚNICA del día por celular. Espera a saber si hay sesión para no contar al staff.
+  useEffect(() => {
+    if (!inicializado) return;
+    registrarVisitaUnica({ esStaff: esUsuarioStaff(user), conSesion: Boolean(user) });
+  }, [inicializado, user]);
+
+  // Registrar visita por sesión una sola vez cuando ya cargó el estado de sesión (sin contar al staff)
   useEffect(() => {
     if (!listoParaEntrar) return;
+    if (esUsuarioStaff(user)) return;
     const esInvitado = !user;
     const rol: RolMetrica = esInvitado ? 'invitado' : mapearRolMetrica((user as any)?.rol);
     registrarMetrica('visita_sesion', esInvitado, true, rol);

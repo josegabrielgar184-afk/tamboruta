@@ -16,3 +16,18 @@ export function esCorreoSuperAdmin(
   const norm = (email || '').trim().toLowerCase();
   return Boolean(norm) && emailVerificado === true && SUPERADMIN_EMAILS.includes(norm);
 }
+
+/**
+ * ¿Es parte del equipo (Super Admin, ayudante o moderador)?
+ * Usa los mismos criterios que isStaff() en firestore.rules.
+ * Sirve para excluir al equipo de las métricas de visitas.
+ */
+export function esUsuarioStaff(user: any): boolean {
+  if (!user) return false;
+  const rol = String(user.rol || '');
+  return (
+    user.esSuperAdmin === true ||
+    user.esAyudante === true ||
+    ['super_admin', 'superadmin', 'admin', 'moderador', 'ayudante'].includes(rol)
+  );
+}

@@ -15,7 +15,7 @@ if (Platform.OS !== 'web') {
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 
-async function asegurarServiceWorkerWeb() {
+async function asegurarServiceWorkerWeb(): Promise<ServiceWorkerRegistration | null> {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
   if (!('serviceWorker' in navigator)) return null;
 
@@ -74,8 +74,8 @@ export async function scheduleNotification(title: string, body: string) {
       const reg = await asegurarServiceWorkerWeb();
       const opciones: any = {
         body,
-        icon: '/favicon.ico',
-        badge: '/favicon.ico',
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-maskable-192.png',
         vibrate: [250, 120, 250],
         tag: `tamboruta-${Date.now()}`,
         renotify: true,
@@ -105,4 +105,18 @@ export async function scheduleNotification(title: string, body: string) {
       trigger: null,
     });
   } catch {}
+}
+/**
+ * Registra el service worker al abrir la app en la web (sin pedir permisos).
+ * Es requisito para que Chrome ofrezca "Instalar TamboRuta" y para el modo sin señal.
+ */
+export function registrarServiceWorker(): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  if (!('serviceWorker' in navigator)) return;
+  // Espera a que termine de cargar la página para no competir con la descarga de la app
+  if (document.readyState === 'complete') {
+    asegurarServiceWorkerWeb();
+  } else {
+    window.addEventListener('load', () => asegurarServiceWorkerWeb(), { once: true });
+  }
 }

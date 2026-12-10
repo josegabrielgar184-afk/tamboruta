@@ -13,6 +13,7 @@ import {
   Platform,
   Linking,
   StyleSheet,
+  Share,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
@@ -64,6 +65,8 @@ import { scheduleNotification } from '@/lib/notificaciones';
 import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 import { esCorreoSuperAdmin } from '@/lib/admin';
+import { obtenerResumenVisitas, type ResumenVisitas } from '@/lib/visitas';
+import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import {
   DIAS_PRUEBA_GRATIS,
   ETIQUETA_PLAN,
@@ -201,6 +204,8 @@ export default function AdminDashboardScreen() {
     avisos: null,
   });
   const [cargandoPulso, setCargandoPulso] = useState(false);
+  // Visitantes únicos reales (1 celular = 1 visita al día, sin contar al staff)
+  const [visitas, setVisitas] = useState<ResumenVisitas | null>(null);
   const [filtroCuentas, setFiltroCuentas] = useState<FiltroCuentas>('todos');
   const [cuentaProcesando, setCuentaProcesando] = useState<string | null>(null);
 
@@ -545,14 +550,16 @@ export default function AdminDashboardScreen() {
       }
     };
 
-    const [pH, rH, aH, pS, rS, aS] = await Promise.all([
+    const [pH, rH, aH, pS, rS, aS, resumenVisitas] = await Promise.all([
       contar('solicitudes', inicioHoy),
       contar('reservas', inicioHoy),
       contar('mural', inicioHoy),
       contar('solicitudes', hace7),
       contar('reservas', hace7),
       contar('mural', hace7),
+      obtenerResumenVisitas().catch(() => null),
     ]);
+    setVisitas(resumenVisitas);
     setPulsoHoy({ pedidos: pH, reservas: rH, avisos: aH });
     setPulsoSemana({ pedidos: pS, reservas: rS, avisos: aS });
     setCargandoPulso(false);
@@ -565,6 +572,23 @@ export default function AdminDashboardScreen() {
     return () => clearInterval(intervalo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tieneAcceso]);
+
+  // Enlace con ?ref=wa para compartir en grupos de WhatsApp y medir cuántos llegan por ahí
+  const compartirEnlaceWhatsApp = async () => {
+    const mensaje = `🛵 Pide tu mototaxi y mira las tiendas de CP3 y Tambogrande en TamboRuta: ${URL_INVITACION_WHATSAPP}`;
+    if (Platform.OS !== 'web') {
+      try {
+        await Share.share({ message: mensaje });
+      } catch {}
+      return;
+    }
+    try {
+      await (navigator as any).clipboard.writeText(mensaje);
+      mostrarAlerta('Enlace copiado', 'Pégalo en tus grupos de WhatsApp. Las visitas que lleguen por ahí se cuentan en el Pulso.');
+    } catch {
+      if (typeof window !== 'undefined') window.prompt('Copia este mensaje para WhatsApp:', mensaje);
+    }
+  };
 
   // Cobranza rápida: +días, +Flash y cambio de plan en 1 toque
   const renovarDias = async (u: any, dias: number) => {
@@ -1268,6 +1292,37 @@ export default function AdminDashboardScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: 8, paddingBottom: 10 }}
         >
+          <View style={[estilosPanel.pulsoCard, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
+            <Text style={estilosPanel.pulsoTitulo}>👀 Visitantes únicos</Text>
+            <Text style={estilosPanel.pulsoNumero}>{visitas?.hoyUnicos ?? '–'}</Text>
+            <Text style={estilosPanel.pulsoSub}>
+              hoy · {visitas?.semanaUnicos ?? '–'} en 7 días
+            </Text>
+            {visitas && visitas.porDia.some((d) => (d.unicos ?? 0) > 0) && (
+              <View style={estilosPanel.miniBarras}>
+                {visitas.porDia.map((d) => {
+                  const max = Math.max(1, ...visitas.porDia.map((x) => x.unicos ?? 0));
+                  const alto = Math.max(2, Math.round(((d.unicos ?? 0) / max) * 22));
+                  return <View key={d.fecha} style={[estilosPanel.miniBarra, { height: alto }]} />;
+                })}
+              </View>
+            )}
+          </View>
+          <View style={[estilosPanel.pulsoCard, { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }]}>
+            <Text style={estilosPanel.pulsoTitulo}>💬 Llegaron por WhatsApp</Text>
+            <Text style={estilosPanel.pulsoNumero}>{visitas?.hoyWhatsapp ?? '–'}</Text>
+            <Text style={estilosPanel.pulsoSub}>
+              hoy · {visitas?.semanaWhatsapp ?? '–'} en 7 días
+            </Text>
+            <Pressable onPress={compartirEnlaceWhatsApp} style={estilosPanel.pulsoBotonMini}>
+              <Text style={estilosPanel.pulsoBotonMiniTxt}>🔗 Copiar enlace</Text>
+            </Pressable>
+          </View>
+          <View style={estilosPanel.pulsoCard}>
+            <Text style={estilosPanel.pulsoTitulo}>📲 App instalada</Text>
+            <Text style={estilosPanel.pulsoNumero}>{visitas?.hoyApp ?? '–'}</Text>
+            <Text style={estilosPanel.pulsoSub}>abrieron desde el ícono hoy</Text>
+          </View>
           {[
             { icono: '🛵', titulo: 'Pedidos moto', hoy: pulsoHoy.pedidos, semana: pulsoSemana.pedidos },
             { icono: '🛒', titulo: 'Reservas', hoy: pulsoHoy.reservas, semana: pulsoSemana.reservas },
@@ -3296,6 +3351,18 @@ const estilosPanel = StyleSheet.create({
   pulsoTitulo: { fontSize: 12, fontWeight: '800', color: '#374151' },
   pulsoNumero: { fontSize: 24, fontWeight: '900', color: '#111827', marginTop: 2 },
   pulsoSub: { fontSize: 11, color: '#6b7280', fontWeight: '600' },
+  miniBarras: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 24, marginTop: 6 },
+  miniBarra: { width: 8, borderRadius: 2, backgroundColor: '#3b82f6' },
+  pulsoBotonMini: {
+    marginTop: 6,
+    backgroundColor: '#059669',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    minHeight: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pulsoBotonMiniTxt: { color: '#ffffff', fontSize: 12, fontWeight: '800' },
   filtroChip: {
     flexGrow: 1,
     minHeight: 40,

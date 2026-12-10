@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "TamboRuta",
+  "short_name": "TamboRuta",
+  "description": "Mototaxis, tiendas y novedades de CP3 y Tambogrande.",
+  "lang": "es-PE",
+  "dir": "ltr",
+  "start_url": "/?origen=app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#059669",
+  "background_color": "#141416",
+  "categories": ["travel", "shopping", "lifestyle"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Pedir mototaxi",
+      "short_name": "Mototaxi",
+      "url": "/?origen=app",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Tiendas",
+      "short_name": "Tiendas",
+      "url": "/tienda?origen=app",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

@@ -154,12 +154,19 @@ export async function actualizarProducto(productoId: string, datos: DatosProduct
 /** Dominio público de la versión web (Vercel). Confirmar si se usa otro dominio. */
 export const URL_WEB_PUBLICA = 'https://tamboruta.vercel.app';
 
-export function urlTiendaPublica(vendedorId: string): string {
+/**
+ * Enlace general para invitar por WhatsApp. El "?ref=wa" permite que el Pulso Admin
+ * cuente cuántos vecinos llegaron desde WhatsApp (no guarda quién lo compartió).
+ */
+export const URL_INVITACION_WHATSAPP = `${URL_WEB_PUBLICA}/?ref=wa`;
+
+export function urlTiendaPublica(vendedorId: string, ref?: 'wa'): string {
   const base =
     Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : URL_WEB_PUBLICA;
-  return `${base}/tienda/${encodeURIComponent(vendedorId)}`;
+  const sufijo = ref ? `?ref=${ref}` : '';
+  return `${base}/tienda/${encodeURIComponent(vendedorId)}${sufijo}`;
 }
 
 export type ResultadoCompartir = 'compartido' | 'copiado' | 'mostrado' | 'cancelado';
@@ -174,7 +181,8 @@ export async function compartirEnlaceTienda(
   vendedorId: string,
   nombreTienda: string
 ): Promise<ResultadoCompartir> {
-  const url = urlTiendaPublica(vendedorId);
+  // Casi siempre se comparte por WhatsApp: el enlace lleva ?ref=wa para medirlo en el Pulso
+  const url = urlTiendaPublica(vendedorId, 'wa');
   const mensaje = `🛒 ${nombreTienda} en TamboRuta: mira el catálogo y haz tu pedido aquí ${url}`;
 
   if (Platform.OS !== 'web') {

@@ -60,6 +60,7 @@ import {
 import { db, auth } from '@/lib/firebase';
 import { obtenerDisponibilidadParadero } from '@/lib/metricas';
 import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/components/MapaZona';
+import BannerInstalar from '@/components/BannerInstalar';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
@@ -1595,6 +1596,9 @@ export default function RutasScreen() {
           <Text style={{ fontWeight: '800', color: '#065f46', fontSize: 12 }}>Guía</Text>
         </Pressable>
       </View>
+
+      {/* 📲 Instalar como app (solo web; se oculta si ya está instalada o durante un viaje) */}
+      <BannerInstalar oculto={Boolean(viajeActivo)} />
 
       {!esChofer && (
         <View

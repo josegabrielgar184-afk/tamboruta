@@ -50,6 +50,7 @@ import { db } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
 import type { Usuario, Coordenada, ChatData, Mensaje } from '@/types';
 import { MapaViaje } from '@/components/MapaZona';
+import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
 
 const ZONA_DEFAULT = {
   latitude: -4.9268,
@@ -529,7 +530,8 @@ export default function ViajeChatScreen() {
       `Placa: ${info?.choferPlaca || 'Verificada'} (${info?.choferModelo || 'Mototaxi'} ${info?.choferColor || ''})\n` +
       `Desde: ${info?.origen || 'Punto de recojo'}\n` +
       `Hacia: ${info?.destino || 'Destino'}\n` +
-      `Tarifa: S/ ${info?.precioAcordado ?? info?.precio ?? ''}`;
+      `Tarifa: S/ ${info?.precioAcordado ?? info?.precio ?? ''}\n\n` +
+      `🛵 Pide tu mototaxi en ${URL_INVITACION_WHATSAPP}`;
     Linking.openURL(`https://wa.me/?text=${encodeURIComponent(msg)}`);
   };
 

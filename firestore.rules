@@ -696,6 +696,31 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // visitas_diarias/{fecha}/dispositivos/{id} — visitantes ÚNICOS por día
+    // (lib/visitas.ts). 1 documento por celular y por día, solo se crea una vez.
+    // Lo crean invitados y usuarios (nunca el staff); solo el staff puede contarlos.
+    // -------------------------------------------------------------------------
+    match /visitas_diarias/{fecha}/dispositivos/{dispositivoId} {
+      allow read: if isStaff();
+
+      allow create: if fecha.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$')
+        && dispositivoId.matches('^[a-z0-9]{16,40}$')
+        && request.resource.data.keys().hasOnly(
+             ['fecha', 'origen', 'registrado', 'plataforma', 'instalada', 'creadoEn'])
+        && request.resource.data.fecha == fecha
+        && request.resource.data.origen in ['wa', 'fb', 'app', 'directo']
+        && request.resource.data.registrado is bool
+        && request.resource.data.plataforma in ['web', 'android', 'ios']
+        && request.resource.data.instalada is bool
+        && request.resource.data.creadoEn == request.time
+        && !isStaff();
+
+      // Nadie edita ni borra visitas (el Super Admin puede limpiar si hace falta)
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
     // Cualquier otra colección: denegada
     // -------------------------------------------------------------------------
     match /{document=**} {

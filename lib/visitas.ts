@@ -1,0 +1,212 @@
+import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  collection,
+  doc,
+  getCountFromServer,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { getPartesPeru } from '@/lib/metricas';
+import { estaInstalada } from '@/lib/pwa';
+
+/**
+ * Visitas ÚNICAS reales por día.
+ *
+ * Cada celular recibe un identificador aleatorio guardado en el propio equipo
+ * (no es un dato personal: no lleva nombre, número ni ubicación).
+ * Una vez al día crea UN solo documento:
+ *
+ *   visitas_diarias/{AAAA-MM-DD}/dispositivos/{idDispositivo}
+ *
+ * Así 1 vecino = 1 visita al día, aunque abra 10 pestañas o inicie sesión después.
+ * El equipo (staff) no se cuenta, y su celular queda marcado para no contarse
+ * aunque entre después sin sesión.
+ */
+
+export type OrigenVisita = 'wa' | 'fb' | 'app' | 'directo';
+
+const CLAVE_ID = 'tr_dispositivo_id';
+const CLAVE_STAFF = 'tr_dispositivo_staff';
+const CLAVE_ULTIMO_DIA = 'tr_visita_ultimo_dia';
+
+/** Lee el origen de la URL apenas carga la app (antes de que el router la cambie) */
+function leerOrigenInicial(): OrigenVisita {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return 'app';
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const ref = (params.get('ref') || '').toLowerCase();
+    if (ref === 'wa' || ref === 'whatsapp') return 'wa';
+    if (ref === 'fb' || ref === 'facebook') return 'fb';
+    if (params.get('origen') === 'app' || estaInstalada()) return 'app';
+
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    if (/WhatsApp/i.test(ua)) return 'wa';
+    if (/FB_IAB|FBAN|FBAV|FB4A|FBIOS|Instagram/i.test(ua)) return 'fb';
+
+    const referente = typeof document !== 'undefined' ? document.referrer || '' : '';
+    if (/whatsapp/i.test(referente)) return 'wa';
+    if (/facebook|fb\.com|instagram/i.test(referente)) return 'fb';
+  } catch {}
+  return 'directo';
+}
+
+const ORIGEN_INICIAL: OrigenVisita = leerOrigenInicial();
+
+function plataformaActual(): 'web' | 'android' | 'ios' {
+  if (Platform.OS === 'android') return 'android';
+  if (Platform.OS === 'ios') return 'ios';
+  return 'web';
+}
+
+async function leer(clave: string): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem(clave);
+  } catch {
+    return null;
+  }
+}
+
+async function guardar(clave: string, valor: string): Promise<void> {
+  try {
+    await AsyncStorage.setItem(clave, valor);
+  } catch {}
+}
+
+async function borrar(clave: string): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(clave);
+  } catch {}
+}
+
+function generarId(): string {
+  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = new Uint8Array(22);
+  try {
+    (globalThis as any).crypto?.getRandomValues?.(bytes);
+  } catch {}
+  if (bytes.every((b) => b === 0)) {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let id = '';
+  bytes.forEach((b) => {
+    id += abc[b % abc.length];
+  });
+  return id;
+}
+
+async function obtenerIdDispositivo(): Promise<string> {
+  const guardado = await leer(CLAVE_ID);
+  if (guardado && /^[a-z0-9]{16,40}$/.test(guardado)) return guardado;
+  const nuevo = generarId();
+  await guardar(CLAVE_ID, nuevo);
+  return nuevo;
+}
+
+let registrando = false;
+
+/**
+ * Registra la visita única de hoy. Llamar cuando ya se sabe si hay sesión.
+ * - Staff: marca este celular como del equipo y no cuenta nada.
+ * - Usuario normal con sesión: quita la marca (el celular cambió de dueño o el ayudante fue dado de baja).
+ * - Invitado: respeta la marca de staff.
+ */
+export async function registrarVisitaUnica(opciones: {
+  esStaff: boolean;
+  conSesion: boolean;
+}): Promise<void> {
+  if (registrando) return;
+  registrando = true;
+  const { fecha } = getPartesPeru();
+  try {
+    if (opciones.esStaff) {
+      await guardar(CLAVE_STAFF, '1');
+      return;
+    }
+    if (opciones.conSesion) {
+      await borrar(CLAVE_STAFF);
+    } else if ((await leer(CLAVE_STAFF)) === '1') {
+      return;
+    }
+
+    if ((await leer(CLAVE_ULTIMO_DIA)) === fecha) return;
+
+    const id = await obtenerIdDispositivo();
+    await setDoc(doc(db, 'visitas_diarias', fecha, 'dispositivos', id), {
+      fecha,
+      origen: ORIGEN_INICIAL,
+      registrado: opciones.conSesion,
+      plataforma: plataformaActual(),
+      instalada: estaInstalada(),
+      creadoEn: serverTimestamp(),
+    });
+    await guardar(CLAVE_ULTIMO_DIA, fecha);
+  } catch (e: any) {
+    // Si el documento de hoy ya existía (otra pestaña se adelantó), las reglas
+    // rechazan la "edición": la visita ya está contada.
+    if (e?.code === 'permission-denied') await guardar(CLAVE_ULTIMO_DIA, fecha);
+  } finally {
+    registrando = false;
+  }
+}
+
+/** Fecha de Perú (AAAA-MM-DD) de hace N días */
+export function fechaPeruHaceDias(dias: number): string {
+  const { fecha } = getPartesPeru();
+  const [a, m, d] = fecha.split('-').map(Number);
+  const base = new Date(Date.UTC(a, m - 1, d - dias));
+  return base.toISOString().slice(0, 10);
+}
+
+export interface ResumenVisitas {
+  hoyUnicos: number | null;
+  hoyWhatsapp: number | null;
+  hoyApp: number | null;
+  semanaUnicos: number | null;
+  semanaWhatsapp: number | null;
+  /** Visitantes únicos por día, del más antiguo (hace 6 días) a hoy */
+  porDia: { fecha: string; unicos: number | null }[];
+}
+
+async function contar(fecha: string, origen?: OrigenVisita): Promise<number | null> {
+  try {
+    const ref = collection(db, 'visitas_diarias', fecha, 'dispositivos');
+    const q = origen ? query(ref, where('origen', '==', origen)) : query(ref);
+    const snap = await getCountFromServer(q);
+    return snap.data().count;
+  } catch {
+    return null;
+  }
+}
+
+function sumar(valores: (number | null)[]): number | null {
+  if (valores.every((v) => v === null)) return null;
+  return valores.reduce<number>((t, v) => t + (v ?? 0), 0);
+}
+
+/**
+ * Solo para el Panel Admin (las reglas solo dejan contar al staff).
+ * Cuenta en el servidor sin descargar documentos: ~15 lecturas por actualización.
+ */
+export async function obtenerResumenVisitas(): Promise<ResumenVisitas> {
+  const fechas = Array.from({ length: 7 }, (_, i) => fechaPeruHaceDias(6 - i));
+  const hoy = fechas[fechas.length - 1];
+
+  const [unicos, whatsapp, hoyApp] = await Promise.all([
+    Promise.all(fechas.map((f) => contar(f))),
+    Promise.all(fechas.map((f) => contar(f, 'wa'))),
+    contar(hoy, 'app'),
+  ]);
+
+  return {
+    hoyUnicos: unicos[unicos.length - 1],
+    hoyWhatsapp: whatsapp[whatsapp.length - 1],
+    hoyApp,
+    semanaUnicos: sumar(unicos),
+    semanaWhatsapp: sumar(whatsapp),
+    porDia: fechas.map((f, i) => ({ fecha: f, unicos: unicos[i] })),
+  };
+}
