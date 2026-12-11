@@ -61,6 +61,7 @@ import { db, auth } from '@/lib/firebase';
 import { obtenerDisponibilidadParadero } from '@/lib/metricas';
 import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/components/MapaZona';
 import BannerInstalar from '@/components/BannerInstalar';
+import { CATEGORIA_AL_DIA, estaFijado, infoTema, ordenarAlDia } from '@/lib/aldia';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
@@ -360,6 +361,8 @@ export default function RutasScreen() {
   // Novedades reales para la portada (Tienda + Mural)
   const [novedadesProductos, setNovedadesProductos] = useState<any[]>([]);
   const [novedadesMural, setNovedadesMural] = useState<any[]>([]);
+  // 🔥 Al Día: temas aprobados vigentes (tarjeta propia, separada de las tiendas)
+  const [temasAlDia, setTemasAlDia] = useState<any[]>([]);
   // Formulario simplificado: opciones extra plegadas y envío sin duplicados
   const [mostrarMasOpciones, setMostrarMasOpciones] = useState(false);
   const [enviandoSolicitud, setEnviandoSolicitud] = useState(false);
@@ -495,7 +498,9 @@ export default function RutasScreen() {
           .map((d) => ({ id: d.id, ...(d.data() as any) }))
           .filter((a) => typeof a.expiraEn !== 'number' || a.expiraEn > ahora)
           .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
-        setNovedadesMural(avisos.slice(0, 4));
+        // Al Día va en su propia tarjeta: nunca mezclado con productos ni tiendas
+        setNovedadesMural(avisos.filter((a) => a.categoria !== CATEGORIA_AL_DIA).slice(0, 4));
+        setTemasAlDia(ordenarAlDia(avisos.filter((a) => a.categoria === CATEGORIA_AL_DIA)));
       } catch {}
     };
     cargarNovedades();
@@ -1639,9 +1644,45 @@ export default function RutasScreen() {
         </View>
       )}
 
+      {/* 🔥 Al Día: tarjeta propia, separada de las tiendas verificadas */}
+      {!viajeActivo && (
+        <Pressable
+          onPress={() =>
+            router.push({
+              pathname: '/(tabs)/mural',
+              params: { seccion: 'aldia', t: String(Date.now()) },
+            } as any)
+          }
+          style={styles.alDiaCard}
+          accessibilityLabel="Ver lo que pasa hoy en CP3 y Tambo"
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.alDiaTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
+            {temasAlDia.length > 0 ? (
+              <Text style={styles.alDiaTexto} numberOfLines={2}>
+                {estaFijado(temasAlDia[0]) ? '📌 ' : `${infoTema(temasAlDia[0].tema).corto} · `}
+                {temasAlDia[0].descripcion}
+              </Text>
+            ) : (
+              <Text style={styles.alDiaTexto} numberOfLines={2}>
+                Precios, cortes de luz o agua, rutas y novedades. ¡Cuenta tú lo que pasa!
+              </Text>
+            )}
+          </View>
+          <View style={styles.alDiaContador}>
+            <Text style={styles.alDiaContadorNum}>
+              {temasAlDia.length > 0 ? temasAlDia.length : '+'}
+            </Text>
+            <Text style={styles.alDiaContadorTxt}>
+              {temasAlDia.length === 1 ? 'tema' : temasAlDia.length > 1 ? 'temas' : 'contar'}
+            </Text>
+          </View>
+        </Pressable>
+      )}
+
       {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
         <View style={{ marginBottom: 10 }}>
-          <Text style={styles.novedadesTitulo}>🔥 Novedades en tu zona</Text>
+          <Text style={styles.novedadesTitulo}>🛒 Novedades en tu zona</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -3499,6 +3540,31 @@ const styles = StyleSheet.create({
   },
   novedadCardFlash: { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
   novedadCardMural: { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  alDiaCard: {
+    marginHorizontal: 20,
+    marginBottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#7c2d12',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderWidth: 2,
+    borderColor: '#fb923c',
+  },
+  alDiaTitulo: { color: '#fff', fontSize: 15, fontWeight: '900' },
+  alDiaTexto: { color: '#fed7aa', fontSize: 12, fontWeight: '700', marginTop: 2, lineHeight: 16 },
+  alDiaContador: {
+    backgroundColor: '#ea580c',
+    borderRadius: 12,
+    minWidth: 52,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+  },
+  alDiaContadorNum: { color: '#fff', fontSize: 18, fontWeight: '900' },
+  alDiaContadorTxt: { color: '#ffedd5', fontSize: 10, fontWeight: '800' },
   novedadEtiqueta: { fontSize: 10, fontWeight: '900', color: '#6b7280', marginBottom: 4 },
   novedadTitulo: { fontSize: 13, fontWeight: '800', color: '#111827' },
   novedadPrecio: { fontSize: 16, fontWeight: '900', color: '#059669', marginTop: 4 },

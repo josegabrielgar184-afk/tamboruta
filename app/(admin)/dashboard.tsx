@@ -67,6 +67,7 @@ import { esRolAdmin } from '@/types';
 import { esCorreoSuperAdmin } from '@/lib/admin';
 import { obtenerResumenVisitas, type ResumenVisitas } from '@/lib/visitas';
 import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
+import { consultaAlDiaPorRevisar } from '@/lib/aldia';
 import {
   DIAS_PRUEBA_GRATIS,
   ETIQUETA_PLAN,
@@ -226,6 +227,9 @@ export default function AdminDashboardScreen() {
   // null = todavía no llegó la primera carga del servidor (no notificar)
   const prevMemCount = useRef<number | null>(null);
   const prevFlashCount = useRef<number | null>(null);
+  const prevAlDiaCount = useRef<number | null>(null);
+  // 🔥 Al Día: temas de vecinos esperando revisión
+  const [alDiaPorRevisar, setAlDiaPorRevisar] = useState(0);
   const prevAlertasCount = useRef<number | null>(null);
 
   const [todosUsuarios, setTodosUsuarios] = useState<any[]>([]);
@@ -386,6 +390,7 @@ export default function AdminDashboardScreen() {
     prevMemCount.current = null;
     prevFlashCount.current = null;
     prevAlertasCount.current = null;
+    prevAlDiaCount.current = null;
 
     // Solo notifica cuando el conteo sube DESPUÉS de la primera carga real del servidor.
     // Las cargas desde caché no notifican ni fijan la línea base inicial.
@@ -454,6 +459,20 @@ export default function AdminDashboardScreen() {
       setSolicitudesFlash(lista);
     });
 
+    const unsubAlDia = onSnapshot(
+      consultaAlDiaPorRevisar(),
+      (snap) => {
+        if (hayNuevos(prevAlDiaCount, snap.size, snap.metadata.fromCache)) {
+          scheduleNotification(
+            '🔥 Nuevo tema para Al Día',
+            'Un vecino envió un tema. Revísalo antes de que se publique.'
+          );
+        }
+        setAlDiaPorRevisar(snap.size);
+      },
+      () => setAlDiaPorRevisar(0)
+    );
+
     const unsubReportes = onSnapshot(collection(db, 'reportes'), (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
@@ -512,6 +531,7 @@ export default function AdminDashboardScreen() {
       unsubMem();
       unsubPagos();
       unsubFlash();
+      unsubAlDia();
       unsubReportes();
       unsubUsers();
       unsubConfig();
@@ -1292,6 +1312,26 @@ export default function AdminDashboardScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: 8, paddingBottom: 10 }}
         >
+          <Pressable
+            onPress={() =>
+              router.push({
+                pathname: '/(tabs)/mural',
+                params: { seccion: 'aldia', t: String(Date.now()) },
+              } as any)
+            }
+            style={[
+              estilosPanel.pulsoCard,
+              alDiaPorRevisar > 0
+                ? { backgroundColor: '#fff7ed', borderColor: '#ea580c', borderWidth: 2 }
+                : { backgroundColor: '#fff7ed', borderColor: '#fed7aa' },
+            ]}
+          >
+            <Text style={estilosPanel.pulsoTitulo}>🔥 Al Día</Text>
+            <Text style={estilosPanel.pulsoNumero}>{alDiaPorRevisar}</Text>
+            <Text style={estilosPanel.pulsoSub}>
+              {alDiaPorRevisar > 0 ? 'por revisar · toca aquí' : 'nada por revisar'}
+            </Text>
+          </Pressable>
           <View style={[estilosPanel.pulsoCard, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
             <Text style={estilosPanel.pulsoTitulo}>👀 Visitantes únicos</Text>
             <Text style={estilosPanel.pulsoNumero}>{visitas?.hoyUnicos ?? '–'}</Text>

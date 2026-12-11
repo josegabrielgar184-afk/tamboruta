@@ -483,25 +483,75 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // mural/{pubId} — avisos de la comunidad + solicitudes Flash pagadas (con voucher)
+    // mural/{pubId} — avisos de la comunidad, 🔥 Al Día y solicitudes Flash (con voucher)
     // -------------------------------------------------------------------------
+    // 🔥 Al Día (categoria 'aldia'): nace 'en_revision' y solo el staff lo publica.
+    function temasAlDia() {
+      return ['precios', 'servicios', 'ruta', 'pregunta', 'novedad'];
+    }
+
+    // Campos que solo pone el staff (revisión, fijado, motivo) o las reacciones
+    function camposModeracionMural() {
+      return ['reacciones', 'fijado', 'fijadoHasta', 'revisadoPor', 'revisadoEn', 'motivoRechazo'];
+    }
+
+    function reaccionesValidas() {
+      return ['fuego', 'risa', 'asombro'];
+    }
+
+    function deltaReaccion(clave, previa, nueva) {
+      return (clave == nueva ? 1 : 0) - (clave == previa ? 1 : 0);
+    }
+
+    // El contador del tema cambia EXACTAMENTE según mi voto en mural/{pubId}/reacciones/{miUid}
+    // (antes y después del lote): +1 a la nueva, -1 a la anterior.
+    function cambioDeReaccionValido(pubId) {
+      let refVoto = /databases/$(database)/documents/mural/$(pubId)/reacciones/$(myUid());
+      let previa = exists(refVoto) ? get(refVoto).data.tipo : '';
+      let nueva = existsAfter(refVoto) ? getAfter(refVoto).data.tipo : '';
+      let antes = resource.data.get('reacciones', {});
+      let despues = request.resource.data.get('reacciones', {});
+      return previa != nueva
+        && despues.keys().hasOnly(reaccionesValidas())
+        && despues.get('fuego', 0) == antes.get('fuego', 0) + deltaReaccion('fuego', previa, nueva)
+        && despues.get('risa', 0) == antes.get('risa', 0) + deltaReaccion('risa', previa, nueva)
+        && despues.get('asombro', 0) == antes.get('asombro', 0) + deltaReaccion('asombro', previa, nueva);
+    }
+
     match /mural/{pubId} {
-      // Avisos de comunidad: públicos. Solicitudes Flash (voucher, titular, operación):
-      // solo su autor y el staff.
-      allow read: if resource.data.tipo == 'comunidad'
-        || (signedIn() && resource.data.get('autorUid', '') == myUid())
+      // Público: solo avisos de comunidad PUBLICADOS ('abierta').
+      // Los temas en revisión o rechazados: solo su autor y el staff.
+      // Solicitudes Flash (voucher, titular, operación): solo su autor y el staff.
+      // (Comparaciones directas de campos para que Firestore pueda validar las CONSULTAS:
+      //  where('tipo','==','comunidad') + where('estado','==','abierta') y where('creadorUid','==',uid))
+      allow read: if (resource.data.tipo == 'comunidad' && resource.data.estado == 'abierta')
+        || (signedIn() && resource.data.creadorUid == myUid())
+        || (signedIn() && resource.data.autorUid == myUid())
         || isStaff();
 
       allow create: if signedIn() && noBloqueado() && (
         (
           request.resource.data.tipo == 'comunidad'
           && request.resource.data.creadorUid == myUid()
-          && request.resource.data.estado == 'abierta'
           && request.resource.data.descripcion is string
           && request.resource.data.descripcion.size() > 0
           && request.resource.data.descripcion.size() <= 1000
           && request.resource.data.expiraEn is number
           && request.resource.data.expiraEn <= ahoraMs() + 49 * 60 * 60 * 1000
+          && !request.resource.data.keys().hasAny(camposModeracionMural())
+          && (
+            // 🔥 Al Día: siempre entra a revisión
+            (
+              request.resource.data.get('categoria', '') == 'aldia'
+              && request.resource.data.estado == 'en_revision'
+              && request.resource.data.get('tema', '') in temasAlDia()
+            )
+            // Chambas, perdidos y avisos: se publican al instante (como antes)
+            || (
+              request.resource.data.get('categoria', 'chambas') in ['chambas', 'perdidos', 'avisos']
+              && request.resource.data.estado == 'abierta'
+            )
+          )
         )
         || (
           request.resource.data.tipo == 'flash'
@@ -512,13 +562,26 @@ service cloud.firestore {
         )
       );
 
-      // Aprobar/rechazar Flash y moderar: staff. El autor de un aviso solo edita su texto/foto.
-      allow update: if staffPuede('aprobarFlash') || staffPuede('moderarMural') || (
-        signedIn()
-        && resource.data.get('tipo', '') == 'comunidad'
-        && resource.data.creadorUid == myUid()
-        && !clavesCambiadas().hasAny(['tipo', 'creadorUid', 'estado', 'expiraEn'])
-      );
+      allow update: if staffPuede('aprobarFlash') || staffPuede('moderarMural')
+        // El autor de un aviso normal solo edita su texto/foto (nunca un tema de Al Día ya revisado)
+        || (
+          signedIn()
+          && resource.data.get('tipo', '') == 'comunidad'
+          && resource.data.creadorUid == myUid()
+          && resource.data.get('categoria', '') != 'aldia'
+          && !clavesCambiadas().hasAny(['tipo', 'creadorUid', 'estado', 'expiraEn', 'categoria'])
+          && !clavesCambiadas().hasAny(camposModeracionMural())
+        )
+        // Cualquier vecino con cuenta: reaccionar 🔥 😂 😮 en un tema publicado de Al Día
+        || (
+          signedIn()
+          && noBloqueado()
+          && resource.data.get('tipo', '') == 'comunidad'
+          && resource.data.get('categoria', '') == 'aldia'
+          && resource.data.get('estado', '') == 'abierta'
+          && clavesCambiadas().hasOnly(['reacciones'])
+          && cambioDeReaccionValido(pubId)
+        );
 
       allow delete: if staffPuede('moderarMural') || (
         signedIn()
@@ -529,13 +592,15 @@ service cloud.firestore {
       match /comentarios/{comentarioId} {
         allow read: if true;
 
+        // Solo se comenta en avisos publicados (no en temas en revisión)
         allow create: if signedIn()
           && noBloqueado()
           && request.resource.data.autorUid == myUid()
           && request.resource.data.texto is string
           && request.resource.data.texto.size() > 0
           && request.resource.data.texto.size() <= 500
-          && exists(/databases/$(database)/documents/mural/$(pubId));
+          && exists(/databases/$(database)/documents/mural/$(pubId))
+          && get(/databases/$(database)/documents/mural/$(pubId)).data.get('estado', 'abierta') == 'abierta';
 
         allow update: if false;
 
@@ -545,6 +610,26 @@ service cloud.firestore {
           || (signedIn() && resource.data.autorUid == myUid())
           || (signedIn()
               && get(/databases/$(database)/documents/mural/$(pubId)).data.get('creadorUid', '') == myUid());
+      }
+
+      // 🔥 😂 😮 — 1 reacción por persona y por tema (el id del documento es su uid).
+      // Va en el mismo lote que el cambio de contador del tema (lib/aldia.ts → reaccionarAlDia).
+      match /reacciones/{uidVoto} {
+        allow read: if signedIn() && uidVoto == myUid();
+
+        allow create, update: if signedIn()
+          && uidVoto == myUid()
+          && noBloqueado()
+          && request.resource.data.keys().hasOnly(['tipo', 'creadoEn'])
+          && request.resource.data.tipo in reaccionesValidas()
+          && request.resource.data.creadoEn == request.time
+          && getAfter(/databases/$(database)/documents/mural/$(pubId)).data.get('reacciones', {})
+             != get(/databases/$(database)/documents/mural/$(pubId)).data.get('reacciones', {});
+
+        allow delete: if signedIn()
+          && uidVoto == myUid()
+          && getAfter(/databases/$(database)/documents/mural/$(pubId)).data.get('reacciones', {})
+             != get(/databases/$(database)/documents/mural/$(pubId)).data.get('reacciones', {});
       }
     }
 

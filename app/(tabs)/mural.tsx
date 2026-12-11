@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -41,15 +41,40 @@ import {
   Users,
 } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { auth, db } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
-import { esCorreoSuperAdmin } from '@/lib/admin';
+import { esCorreoSuperAdmin, esUsuarioStaff } from '@/lib/admin';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import {
+  CATEGORIA_AL_DIA,
+  REACCIONES,
+  REGLAS_AL_DIA,
+  TEMAS_AL_DIA,
+  aprobarTemaAlDia,
+  consultaAlDiaPorRevisar,
+  consultaMisTemasAlDia,
+  estaFijado,
+  fijarTemaDeLaSemana,
+  infoTema,
+  leerMisReacciones,
+  ordenarAlDia,
+  quitarTemaDeLaSemana,
+  reaccionarAlDia,
+  rechazarTemaAlDia,
+  type TemaAlDia,
+  type TipoReaccion,
+} from '@/lib/aldia';
 
-type CategoriaMural = 'chambas' | 'perdidos' | 'avisos';
+type CategoriaMural = 'aldia' | 'chambas' | 'perdidos' | 'avisos';
+
+const MOTIVOS_RECHAZO = [
+  'Menciona a una persona',
+  'Parece chisme o acusación',
+  'No es de interés del pueblo',
+];
 
 const PALETA_WHATSAPP = [
   { nombre: '#0284c7', fondo: '#f0f9ff', borde: '#bae6fd' },
@@ -122,9 +147,15 @@ interface PublicacionMural {
   cuposChamba?: number;
   duracionHoras?: number;
   tipo: 'comunidad';
-  estado: 'abierta' | 'cerrada' | 'rechazada';
+  estado: 'abierta' | 'cerrada' | 'rechazada' | 'en_revision';
   expiraEn?: number;
   createdAt: any;
+  // Solo en Al Día
+  tema?: TemaAlDia;
+  reacciones?: Partial<Record<TipoReaccion, number>>;
+  fijado?: boolean;
+  fijadoHasta?: number | null;
+  motivoRechazo?: string;
 }
 
 interface ComentarioMural {
@@ -219,7 +250,7 @@ export default function MuralScreen() {
   const { reproducir } = useSoundAlerta();
   const [perfil, setPerfil] = useState<any>(null);
 
-  const [vista, setVista] = useState<CategoriaMural>('chambas');
+  const [vista, setVista] = useState<CategoriaMural>('aldia');
   const [todasPublicaciones, setTodasPublicaciones] = useState<PublicacionMural[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -238,6 +269,16 @@ export default function MuralScreen() {
   const [publicando, setPublicando] = useState(false);
   const router = useRouter();
 
+  // 🔥 Al Día
+  const params = useLocalSearchParams<{ seccion?: string; t?: string }>();
+  const [temaNuevo, setTemaNuevo] = useState<TemaAlDia>('novedad');
+  const [porRevisar, setPorRevisar] = useState<PublicacionMural[]>([]);
+  const [misTemasAlDia, setMisTemasAlDia] = useState<PublicacionMural[]>([]);
+  const [misReacciones, setMisReacciones] = useState<Record<string, TipoReaccion>>({});
+  const [rechazandoId, setRechazandoId] = useState<string | null>(null);
+  const [moderandoId, setModerandoId] = useState<string | null>(null);
+  const reaccionandoRef = useRef<string | null>(null);
+
   // Modo Mirón: leer es libre; publicar o comentar pide entrar con cuenta
   const pedirCuenta = (accion: string) => {
     mostrarAlerta('Entra con tu cuenta', `Para ${accion} necesitas entrar o crear tu cuenta.`);
@@ -248,6 +289,7 @@ export default function MuralScreen() {
     storeUser?.esSuperAdmin === true ||
       perfil?.esSuperAdmin === true ||
       perfil?.esAyudante === true ||
+      esUsuarioStaff(perfil) ||
       esCorreoSuperAdmin(emailActual, auth.currentUser?.emailVerified ?? firebaseUser?.emailVerified)
   );
 
@@ -256,6 +298,53 @@ export default function MuralScreen() {
     const unsub = onSnapshot(doc(db, 'usuarios', uid), (snap) => {
       setPerfil(snap.data() || null);
     });
+    return () => unsub();
+  }, [uid]);
+
+  // Desde la portada: /(tabs)/mural?seccion=aldia abre directo en Al Día
+  useEffect(() => {
+    const sec = String(params.seccion || '');
+    if (sec === 'aldia' || sec === 'chambas' || sec === 'perdidos' || sec === 'avisos') {
+      setVista(sec as CategoriaMural);
+    }
+  }, [params.seccion, params.t]);
+
+  useEffect(() => {
+    leerMisReacciones().then(setMisReacciones);
+  }, []);
+
+  // Staff: temas de Al Día esperando revisión
+  useEffect(() => {
+    if (!esModerador) {
+      setPorRevisar([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      consultaAlDiaPorRevisar(),
+      (snap) => {
+        const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) as PublicacionMural[];
+        lista.sort((a, b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0));
+        setPorRevisar(lista);
+      },
+      () => setPorRevisar([])
+    );
+    return () => unsub();
+  }, [esModerador]);
+
+  // Mis temas de Al Día (para ver los que están en revisión o no se publicaron)
+  useEffect(() => {
+    if (!uid) {
+      setMisTemasAlDia([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      consultaMisTemasAlDia(uid),
+      (snap) => {
+        const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) as PublicacionMural[];
+        setMisTemasAlDia(lista.filter((p) => p.estado === 'en_revision' || p.estado === 'rechazada'));
+      },
+      () => setMisTemasAlDia([])
+    );
     return () => unsub();
   }, [uid]);
 
@@ -329,10 +418,18 @@ export default function MuralScreen() {
     return unsub;
   }, [pubComentarios]);
 
-  const publicacionesFiltradas = todasPublicaciones.filter((p) => p.categoria === vista);
+  const filtradasPorSeccion = todasPublicaciones.filter((p) => p.categoria === vista);
+  const publicacionesFiltradas =
+    vista === CATEGORIA_AL_DIA ? ordenarAlDia(filtradasPorSeccion) : filtradasPorSeccion;
+  // El límite de "1 aviso activo" no incluye Al Día (esos pasan por revisión)
   const miPublicacionActiva = todasPublicaciones.find(
-    (p) => Boolean(uid) && String(p.creadorUid).trim() === uid
+    (p) =>
+      Boolean(uid) && String(p.creadorUid).trim() === uid && p.categoria !== CATEGORIA_AL_DIA
   );
+  const miTemaEnRevision = misTemasAlDia.find((p) => p.estado === 'en_revision');
+  const temasFijados = todasPublicaciones.filter((p) => estaFijado(p));
+  const enAlDia = vista === CATEGORIA_AL_DIA;
+  const nombreRevisor = perfil?.nombre || storeUser?.nombre || 'Staff';
 
   const subirFotoDesdeGaleria = async () => {
     try {
@@ -375,7 +472,17 @@ export default function MuralScreen() {
       return;
     }
 
-    if (miPublicacionActiva) {
+    const esAlDia = categoriaNueva === CATEGORIA_AL_DIA;
+
+    if (esAlDia && miTemaEnRevision) {
+      mostrarAlerta(
+        'Ya tienes un tema en revisión',
+        'Espera a que el equipo revise tu tema anterior antes de enviar otro.'
+      );
+      return;
+    }
+
+    if (!esAlDia && miPublicacionActiva) {
       mostrarAlerta(
         'Ya tienes un aviso activo',
         'Solo puedes mantener 1 aviso activo a la vez. Marca el anterior como "Ya lo resolví" si deseas publicar otro.'
@@ -409,7 +516,9 @@ export default function MuralScreen() {
         fotoUrl: fotoUri || null,
         cuposChamba: numCupos,
         duracionHoras: horas,
-        estado: 'abierta',
+        // Al Día pasa primero por revisión del staff (su tiempo cuenta desde que se aprueba)
+        estado: esAlDia ? 'en_revision' : 'abierta',
+        ...(esAlDia ? { tema: temaNuevo } : {}),
         expiraEn: Date.now() + horas * 60 * 60 * 1000,
         createdAt: serverTimestamp(),
       });
@@ -426,7 +535,15 @@ export default function MuralScreen() {
       setFotoUri(null);
       setVista(categoriaNueva);
 
-      if (resultado === 'ok') {
+      if (esAlDia) {
+        mostrarAlerta(
+          resultado === 'ok' ? '¡Enviado! 🔥' : 'Enviando tema',
+          resultado === 'ok'
+            ? 'El equipo lo revisa antes de publicarlo. Cuando lo aprueben, todo el pueblo lo verá en Al Día.'
+            : 'Tu señal está lenta. Tu tema se enviará a revisión apenas mejore la conexión.'
+        );
+        if (resultado !== 'ok') escritura.catch(() => mostrarAlerta('Error', 'No se pudo enviar tu tema.'));
+      } else if (resultado === 'ok') {
         mostrarAlerta(
           'Publicado',
           `Tu aviso ya está visible en el Mural por ${duracionDias === 1 ? '24 horas (1 día)' : '48 horas (2 días)'}.`
@@ -510,7 +627,79 @@ export default function MuralScreen() {
     }
   };
 
-  const getEtiquetaCategoria = (cat?: CategoriaMural) => {
+  // 🔥 😂 😮: una por persona, tocar la misma la quita
+  const reaccionar = async (item: PublicacionMural, tipo: TipoReaccion) => {
+    if (!uid) {
+      pedirCuenta('reaccionar');
+      return;
+    }
+    if (reaccionandoRef.current) return;
+    reaccionandoRef.current = item.id;
+    const previa = misReacciones[item.id] ?? null;
+    const aplicar = (valor: TipoReaccion | null) =>
+      setMisReacciones((m) => {
+        const n = { ...m };
+        if (valor) n[item.id] = valor;
+        else delete n[item.id];
+        return n;
+      });
+    aplicar(previa === tipo ? null : tipo); // se pinta al instante
+    try {
+      const quedo = await reaccionarAlDia(item.id, uid, tipo);
+      aplicar(quedo);
+    } catch {
+      aplicar(previa);
+      mostrarAlerta('No se pudo reaccionar', 'Revisa tu señal e inténtalo otra vez.');
+    } finally {
+      reaccionandoRef.current = null;
+    }
+  };
+
+  const aprobarTema = async (item: PublicacionMural) => {
+    if (moderandoId) return;
+    setModerandoId(item.id);
+    try {
+      await aprobarTemaAlDia(item, nombreRevisor);
+      setVista(CATEGORIA_AL_DIA);
+    } catch {
+      mostrarAlerta('Error', 'No se pudo aprobar. Revisa tus permisos o la conexión.');
+    } finally {
+      setModerandoId(null);
+    }
+  };
+
+  const rechazarTema = async (item: PublicacionMural, motivo: string) => {
+    if (moderandoId) return;
+    setModerandoId(item.id);
+    try {
+      await rechazarTemaAlDia(item.id, nombreRevisor, motivo);
+      setRechazandoId(null);
+    } catch {
+      mostrarAlerta('Error', 'No se pudo rechazar. Revisa tus permisos o la conexión.');
+    } finally {
+      setModerandoId(null);
+    }
+  };
+
+  const alternarFijado = async (item: PublicacionMural) => {
+    if (moderandoId) return;
+    setModerandoId(item.id);
+    try {
+      if (estaFijado(item)) {
+        await quitarTemaDeLaSemana(item.id);
+      } else {
+        await fijarTemaDeLaSemana(item.id, temasFijados);
+        mostrarAlerta('📌 Tema de la semana', 'Quedó fijado arriba de Al Día por 7 días.');
+      }
+    } catch {
+      mostrarAlerta('Error', 'No se pudo cambiar el Tema de la semana.');
+    } finally {
+      setModerandoId(null);
+    }
+  };
+
+  const getEtiquetaCategoria = (cat?: CategoriaMural, tema?: string) => {
+    if (cat === CATEGORIA_AL_DIA) return `🔥 Al Día · ${infoTema(tema).etiqueta}`;
     if (cat === 'chambas') return '💼 Chamba / Jornal';
     if (cat === 'perdidos') return '🔍 Perdido / Encontrado';
     return '📢 Aviso / Comunicado';
@@ -531,7 +720,7 @@ export default function MuralScreen() {
         <View style={{ flex: 1 }}>
           <Text style={{ fontSize: 26, fontWeight: '800', color: '#111827' }}>Mural Comunal</Text>
           <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 1 }}>
-            Chambas, perdidos y avisos públicos de Tambogrande y CP3
+            Al Día, chambas, perdidos y avisos de Tambogrande y CP3
           </Text>
         </View>
       </View>
@@ -548,6 +737,20 @@ export default function MuralScreen() {
 
       <View style={{ paddingHorizontal: 20, marginBottom: 12 }}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <Pressable
+            onPress={() => setVista('aldia')}
+            style={[styles.tabChip, styles.tabChipAlDia, enAlDia && styles.tabChipAlDiaActivo]}
+          >
+            <Text style={[styles.tabChipText, { color: enAlDia ? '#fff' : '#9a3412' }]}>
+              🔥 Al Día
+            </Text>
+            {esModerador && porRevisar.length > 0 ? (
+              <View style={styles.badgeRevision}>
+                <Text style={styles.badgeRevisionTxt}>{porRevisar.length}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+
           <Pressable
             onPress={() => setVista('chambas')}
             style={[styles.tabChip, vista === 'chambas' && styles.tabChipActive]}
@@ -581,7 +784,26 @@ export default function MuralScreen() {
       </View>
 
       <View style={{ paddingHorizontal: 20, marginBottom: 12 }}>
-        {miPublicacionActiva ? (
+        {enAlDia ? (
+          <Pressable
+            onPress={() => {
+              if (!uid) {
+                pedirCuenta('contar lo que pasa en el pueblo');
+                return;
+              }
+              setCategoriaNueva('aldia');
+              setModalNuevo(true);
+            }}
+            style={styles.btnAlDia}
+          >
+            <Text style={{ color: '#fff', fontWeight: '900', fontSize: 15 }}>
+              🔥 Cuenta lo que pasa hoy
+            </Text>
+            <Text style={{ color: '#ffedd5', fontWeight: '700', fontSize: 11, marginTop: 2 }}>
+              Gratis · lo revisa el equipo antes de publicarse
+            </Text>
+          </Pressable>
+        ) : miPublicacionActiva ? (
           <View style={styles.limiteActivoCard}>
             <CheckCircle2 color="#059669" size={18} />
             <Text style={{ color: '#065f46', fontSize: 12, fontWeight: '700', flex: 1 }}>
@@ -621,14 +843,130 @@ export default function MuralScreen() {
         data={publicacionesFiltradas}
         keyExtractor={(item) => item.id}
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 110 }}
+        ListHeaderComponent={
+          enAlDia ? (
+            <View>
+              <View style={styles.reglasAlDia}>
+                <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
+                <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
+                <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
+              </View>
+
+              {/* Staff: cola de revisión */}
+              {esModerador && porRevisar.length > 0 && (
+                <View style={styles.cajaRevision}>
+                  <Text style={styles.cajaRevisionTitulo}>
+                    🕵️ Por revisar ({porRevisar.length}) · solo lo ve el equipo
+                  </Text>
+                  {porRevisar.map((t) => (
+                    <View key={t.id} style={styles.itemRevision}>
+                      <Text style={styles.itemRevisionMeta}>
+                        {infoTema(t.tema).etiqueta} · {t.creadorNombre} ·{' '}
+                        {t.duracionHoras && t.duracionHoras > 24 ? '48h' : '24h'}
+                      </Text>
+                      <Text style={styles.itemRevisionTexto}>{t.descripcion}</Text>
+                      {t.fotoUrl ? (
+                        <Image
+                          source={{ uri: t.fotoUrl }}
+                          style={{ width: '100%', height: 140, borderRadius: 10, marginTop: 6 }}
+                          resizeMode="cover"
+                        />
+                      ) : null}
+
+                      {rechazandoId === t.id ? (
+                        <View style={{ marginTop: 8, gap: 6 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: '#7f1d1d' }}>
+                            ¿Por qué no se publica?
+                          </Text>
+                          {MOTIVOS_RECHAZO.map((m) => (
+                            <Pressable
+                              key={m}
+                              onPress={() => rechazarTema(t, m)}
+                              disabled={moderandoId === t.id}
+                              style={styles.btnMotivo}
+                            >
+                              <Text style={styles.btnMotivoTxt}>{m}</Text>
+                            </Pressable>
+                          ))}
+                          <Pressable onPress={() => setRechazandoId(null)} style={{ padding: 6 }}>
+                            <Text style={{ fontSize: 12, color: '#6b7280', fontWeight: '700' }}>
+                              Cancelar
+                            </Text>
+                          </Pressable>
+                        </View>
+                      ) : (
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                          <Pressable
+                            onPress={() => aprobarTema(t)}
+                            disabled={moderandoId === t.id}
+                            style={[styles.btnModerar, { backgroundColor: '#059669' }]}
+                          >
+                            {moderandoId === t.id ? (
+                              <ActivityIndicator color="#fff" size="small" />
+                            ) : (
+                              <Text style={styles.btnModerarTxt}>✅ Publicar</Text>
+                            )}
+                          </Pressable>
+                          <Pressable
+                            onPress={() => setRechazandoId(t.id)}
+                            disabled={moderandoId === t.id}
+                            style={[styles.btnModerar, { backgroundColor: '#dc2626' }]}
+                          >
+                            <Text style={styles.btnModerarTxt}>❌ No publicar</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {/* Mis temas en revisión o que no se publicaron */}
+              {misTemasAlDia.map((t) => (
+                <View
+                  key={t.id}
+                  style={[
+                    styles.miTemaCaja,
+                    t.estado === 'rechazada' && { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.miTemaTitulo,
+                      t.estado === 'rechazada' && { color: '#991b1b' },
+                    ]}
+                  >
+                    {t.estado === 'en_revision'
+                      ? '⏳ Tu tema está en revisión'
+                      : `❌ Tu tema no se publicó: ${t.motivoRechazo || 'no cumple las reglas'}`}
+                  </Text>
+                  <Text style={styles.miTemaTexto} numberOfLines={2}>
+                    {t.descripcion}
+                  </Text>
+                  <Pressable onPress={() => eliminarPublicacion(t.id, false)} hitSlop={6}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#6b7280', marginTop: 4 }}>
+                      {t.estado === 'en_revision' ? 'Cancelar envío' : 'Quitar'}
+                    </Text>
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : undefined
+        }
         ListEmptyComponent={
           loading ? (
             <ActivityIndicator color="#059669" style={{ marginTop: 40 }} />
           ) : (
             <View style={{ alignItems: 'center', marginTop: 40 }}>
-              <LayoutGrid color="#d1d5db" size={40} />
+              {enAlDia ? (
+                <Text style={{ fontSize: 36 }}>🔥</Text>
+              ) : (
+                <LayoutGrid color="#d1d5db" size={40} />
+              )}
               <Text style={{ color: '#9ca3af', marginTop: 12, textAlign: 'center' }}>
-                No hay avisos comunales en esta sección ahora.
+                {enAlDia
+                  ? 'Todavía no hay temas hoy.\n¿Qué está pasando en tu zona? Cuéntalo tú primero.'
+                  : 'No hay avisos comunales en esta sección ahora.'}
               </Text>
             </View>
           )
@@ -638,19 +976,24 @@ export default function MuralScreen() {
             ? Math.max(1, Math.ceil((item.expiraEn - Date.now()) / (1000 * 60 * 60)))
             : 24;
           const esMio = Boolean(uid && uid === String(item.creadorUid).trim());
+          const esTemaAlDia = item.categoria === CATEGORIA_AL_DIA;
+          const fijado = esTemaAlDia && estaFijado(item);
 
           return (
             <View
               style={{
-                backgroundColor: '#fff',
+                backgroundColor: fijado ? '#fff7ed' : '#fff',
                 borderRadius: 18,
                 padding: 16,
                 marginBottom: 14,
-                borderWidth: 1,
-                borderColor: '#e5e7eb',
+                borderWidth: fijado ? 2 : 1,
+                borderColor: fijado ? '#fb923c' : '#e5e7eb',
                 elevation: 1,
               }}
             >
+              {fijado && (
+                <Text style={styles.fijadoEtiqueta}>📌 TEMA DE LA SEMANA</Text>
+              )}
               <View
                 style={{
                   flexDirection: 'row',
@@ -678,7 +1021,8 @@ export default function MuralScreen() {
                     {item.creadorNombre}
                   </Text>
                   <Text style={{ color: '#059669', fontSize: 12, fontWeight: '700' }}>
-                    {getEtiquetaCategoria(item.categoria)} · Quedan {horasRestantes}h
+                    {getEtiquetaCategoria(item.categoria, item.tema)}
+                    {fijado ? '' : ` · Quedan ${horasRestantes}h`}
                   </Text>
                 </View>
 
@@ -744,6 +1088,39 @@ export default function MuralScreen() {
                   resizeMode="cover"
                 />
               ) : null}
+
+              {esTemaAlDia && (
+                <View style={styles.filaReacciones}>
+                  {REACCIONES.map((r) => {
+                    const mia = misReacciones[item.id] === r.id;
+                    const total = Math.max(0, Number(item.reacciones?.[r.id] || 0));
+                    return (
+                      <Pressable
+                        key={r.id}
+                        onPress={() => reaccionar(item, r.id)}
+                        style={[styles.btnReaccion, mia && styles.btnReaccionMia]}
+                        accessibilityLabel={`Reaccionar ${r.emoji}`}
+                      >
+                        <Text style={{ fontSize: 18 }}>{r.emoji}</Text>
+                        <Text style={[styles.txtReaccion, mia && { color: '#9a3412' }]}>
+                          {total > 0 ? total : ''}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {esModerador && (
+                    <Pressable
+                      onPress={() => alternarFijado(item)}
+                      disabled={moderandoId === item.id}
+                      style={styles.btnFijar}
+                    >
+                      <Text style={styles.btnFijarTxt}>
+                        {fijado ? '📌 Quitar fijado' : '📌 Tema de la semana'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
 
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Pressable
@@ -838,9 +1215,10 @@ export default function MuralScreen() {
             </View>
 
             <Text style={styles.label}>1. Elige la sección:</Text>
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               {(
                 [
+                  { id: 'aldia', label: '🔥 Al Día' },
                   { id: 'chambas', label: '💼 Chamba' },
                   { id: 'perdidos', label: '🔍 Perdido' },
                   { id: 'avisos', label: '📢 Aviso vecinal' },
@@ -850,7 +1228,8 @@ export default function MuralScreen() {
                   key={cat.id}
                   onPress={() => setCategoriaNueva(cat.id)}
                   style={{
-                    flex: 1,
+                    flexGrow: 1,
+                    flexBasis: '45%',
                     paddingVertical: 10,
                     borderRadius: 10,
                     backgroundColor: categoriaNueva === cat.id ? '#059669' : '#f3f4f6',
@@ -869,6 +1248,38 @@ export default function MuralScreen() {
                 </Pressable>
               ))}
             </View>
+
+            {categoriaNueva === 'aldia' && (
+              <>
+                <Text style={styles.label}>¿De qué se trata?</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                  {TEMAS_AL_DIA.map((t) => (
+                    <Pressable
+                      key={t.id}
+                      onPress={() => setTemaNuevo(t.id)}
+                      style={[styles.chipTema, temaNuevo === t.id && styles.chipTemaActivo]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '800',
+                          color: temaNuevo === t.id ? '#fff' : '#9a3412',
+                        }}
+                      >
+                        {t.etiqueta}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={styles.reglasModal}>
+                  <Text style={styles.reglasModalTxt}>✅ {REGLAS_AL_DIA.si}</Text>
+                  <Text style={styles.reglasModalTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
+                  <Text style={[styles.reglasModalTxt, { fontWeight: '800' }]}>
+                    🕵️ El equipo lo revisa antes de publicarlo.
+                  </Text>
+                </View>
+              </>
+            )}
 
             <Text style={styles.label}>2. ¿Cuánto tiempo estará visible?</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
@@ -910,12 +1321,18 @@ export default function MuralScreen() {
               </>
             )}
 
-            <Text style={styles.label}>Detalle del aviso (sin celulares, coordina aquí):</Text>
+            <Text style={styles.label}>
+              {categoriaNueva === 'aldia'
+                ? 'Cuéntalo (sin nombres de personas ni celulares):'
+                : 'Detalle del aviso (sin celulares, coordina aquí):'}
+            </Text>
             <TextInput
               value={descNueva}
               onChangeText={setDescNueva}
               placeholder={
-                categoriaNueva === 'chambas'
+                categoriaNueva === 'aldia'
+                  ? infoTema(temaNuevo).ejemplo
+                  : categoriaNueva === 'chambas'
                   ? 'Ej: Se necesita personal para cosecha de mango mañana en CP3. Pago S/ 45 el día...'
                   : categoriaNueva === 'perdidos'
                     ? 'Ej: Se perdió celular Xiaomi negro con funda azul cerca al paradero de CP3...'
@@ -984,10 +1401,12 @@ export default function MuralScreen() {
               {publicando ? <ActivityIndicator color="#fff" size="small" /> : null}
               <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
                 {publicando
-                  ? 'Publicando...'
+                  ? 'Enviando...'
                   : subiendoFoto
                     ? 'Subiendo foto...'
-                    : `Publicar Aviso (${duracionDias === 1 ? '24h' : '48h'})`}
+                    : categoriaNueva === 'aldia'
+                      ? `Enviar a revisión (${duracionDias === 1 ? '24h' : '48h'})`
+                      : `Publicar Aviso (${duracionDias === 1 ? '24h' : '48h'})`}
               </Text>
             </Pressable>
           </ScrollView>
@@ -1238,6 +1657,137 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#fde68a',
   },
+  tabChipAlDia: { backgroundColor: '#fff7ed', borderColor: '#fdba74' },
+  tabChipAlDiaActivo: { backgroundColor: '#ea580c', borderColor: '#ea580c' },
+  badgeRevision: {
+    backgroundColor: '#dc2626',
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  badgeRevisionTxt: { color: '#fff', fontSize: 11, fontWeight: '900' },
+  btnAlDia: {
+    backgroundColor: '#ea580c',
+    paddingVertical: 12,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reglasAlDia: {
+    backgroundColor: '#fff7ed',
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    gap: 3,
+  },
+  reglasTitulo: { fontSize: 15, fontWeight: '900', color: '#9a3412', marginBottom: 2 },
+  reglasTxt: { fontSize: 12, color: '#7c2d12', fontWeight: '600', lineHeight: 17 },
+  cajaRevision: {
+    backgroundColor: '#eef2ff',
+    borderWidth: 1,
+    borderColor: '#c7d2fe',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    gap: 10,
+  },
+  cajaRevisionTitulo: { fontSize: 13, fontWeight: '900', color: '#3730a3' },
+  itemRevision: { backgroundColor: '#fff', borderRadius: 12, padding: 10 },
+  itemRevisionMeta: { fontSize: 11, fontWeight: '800', color: '#6b7280', marginBottom: 4 },
+  itemRevisionTexto: { fontSize: 15, color: '#111827', lineHeight: 21 },
+  btnModerar: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  btnModerarTxt: { color: '#fff', fontWeight: '900', fontSize: 14 },
+  btnMotivo: {
+    backgroundColor: '#fee2e2',
+    borderRadius: 10,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  btnMotivoTxt: { color: '#991b1b', fontWeight: '800', fontSize: 13 },
+  miTemaCaja: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+  },
+  miTemaTitulo: { fontSize: 13, fontWeight: '900', color: '#92400e' },
+  miTemaTexto: { fontSize: 13, color: '#374151', marginTop: 2 },
+  fijadoEtiqueta: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#ea580c',
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '900',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    marginBottom: 8,
+    overflow: 'hidden',
+  },
+  filaReacciones: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
+  },
+  btnReaccion: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 40,
+    minWidth: 54,
+    paddingHorizontal: 10,
+    borderRadius: 20,
+    backgroundColor: '#f3f4f6',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    justifyContent: 'center',
+  },
+  btnReaccionMia: { backgroundColor: '#ffedd5', borderColor: '#fb923c' },
+  txtReaccion: { fontSize: 13, fontWeight: '800', color: '#374151' },
+  btnFijar: {
+    marginLeft: 'auto',
+    minHeight: 36,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#fff7ed',
+    borderWidth: 1,
+    borderColor: '#fdba74',
+    justifyContent: 'center',
+  },
+  btnFijarTxt: { fontSize: 12, fontWeight: '800', color: '#9a3412' },
+  chipTema: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#fff7ed',
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+  },
+  chipTemaActivo: { backgroundColor: '#ea580c', borderColor: '#ea580c' },
+  reglasModal: {
+    backgroundColor: '#fff7ed',
+    borderRadius: 10,
+    padding: 10,
+    gap: 3,
+    marginBottom: 4,
+  },
+  reglasModalTxt: { fontSize: 12, color: '#7c2d12', lineHeight: 17 },
   limiteActivoCard: {
     flexDirection: 'row',
     alignItems: 'center',
