@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es-PE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#059669">
+<title>TamboRuta · Sin señal</title>
+<!--
+  Página de emergencia SIN CONEXIÓN (la guarda el service worker en la primera visita).
+  Se muestra cuando no hay señal y la app no puede abrir. Todo va dentro de este archivo:
+  sin imágenes ni scripts externos. Lee la última copia guardada de la alerta y de los
+  Servicios del Pueblo (localStorage: tr_alerta_pueblo, tr_servicios_pueblo).
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Roboto, sans-serif; background: #f9fafb; color: #111827; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 6px 0 2px; }
+  .sub { color: #6b7280; font-size: 14px; margin: 0 0 16px; }
+  .alerta { border-radius: 14px; padding: 12px; margin-bottom: 16px; border: 2px solid #f59e0b; background: #fef3c7; color: #78350f; display: none; }
+  .alerta.urgente { background: #dc2626; border-color: #991b1b; color: #fff; }
+  .alerta b { display: block; font-size: 16px; margin-bottom: 4px; }
+  .alerta small { display: block; margin-top: 6px; opacity: .85; }
+  h2 { font-size: 15px; margin: 18px 0 8px; }
+  a.tel { display: flex; align-items: center; justify-content: space-between; text-decoration: none; background: #fff;
+          border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px; margin-bottom: 8px; color: #111827; }
+  a.tel.emergencia { border-color: #fca5a5; background: #fef2f2; }
+  a.tel span.n { font-weight: 800; font-size: 15px; }
+  a.tel span.d { display: block; color: #6b7280; font-size: 12px; margin-top: 2px; }
+  a.tel span.b { background: #16a34a; color: #fff; font-weight: 900; border-radius: 10px; padding: 10px 12px; white-space: nowrap; }
+  button { width: 100%; min-height: 48px; border: 0; border-radius: 12px; background: #059669; color: #fff; font-size: 16px; font-weight: 800; margin-top: 18px; }
+  .nota { color: #9ca3af; font-size: 12px; text-align: center; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div style="font-size:34px">🛵📵</div>
+  <h1>Estás sin señal</h1>
+  <p class="sub">TamboRuta no puede abrir ahora. Igual puedes llamar a estos números.</p>
+
+  <div id="alerta" class="alerta"></div>
+
+  <h2>🚨 Emergencias (gratis)</h2>
+  <a class="tel emergencia" href="tel:105"><div><span class="n">Policía Nacional</span><span class="d">105</span></div><span class="b">📞 105</span></a>
+  <a class="tel emergencia" href="tel:116"><div><span class="n">Bomberos</span><span class="d">116</span></div><span class="b">📞 116</span></a>
+  <a class="tel emergencia" href="tel:106"><div><span class="n">SAMU (ambulancia)</span><span class="d">106</span></div><span class="b">📞 106</span></a>
+
+  <div id="locales"></div>
+
+  <button onclick="location.reload()">🔄 Reintentar</button>
+  <p class="nota" id="guardado"></p>
+</div>
+<script>
+  (function () {
+    function esc(t) {
+      return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    var EMOJI = { lluvia: '⛈️', luz: '💡', trocha: '🚧', agua: '💧', otro: '📢' };
+    try {
+      var a = JSON.parse(localStorage.getItem('tr_alerta_pueblo') || 'null');
+      if (a && a.activa && a.venceEn > Date.now()) {
+        var el = document.getElementById('alerta');
+        el.className = 'alerta' + (a.nivel === 'urgente' ? ' urgente' : '');
+        el.innerHTML = '<b>' + (EMOJI[a.tipo] || '📢') + ' ' + esc(a.titulo) + '</b>' + esc(a.texto) +
+          '<small>Último aviso guardado en tu celular</small>';
+        el.style.display = 'block';
+      }
+    } catch (e) {}
+    try {
+      var s = JSON.parse(localStorage.getItem('tr_servicios_pueblo') || 'null');
+      var lista = (s && s.completa) || [];
+      var locales = lista.filter(function (x) { return x && x.telefono && ['105', '116', '106'].indexOf(String(x.telefono)) < 0; });
+      if (locales.length) {
+        var html = '<h2>📇 Servicios del Pueblo</h2>';
+        locales.forEach(function (x) {
+          var tel = String(x.telefono).replace(/[^\d+]/g, '');
+          html += '<a class="tel" href="tel:' + esc(tel) + '"><div><span class="n">' + esc(x.nombre) +
+            '</span><span class="d">' + esc(x.telefono) + (x.nota ? ' · ' + esc(x.nota) : '') +
+            '</span></div><span class="b">📞 Llamar</span></a>';
+        });
+        document.getElementById('locales').innerHTML = html;
+      }
+      if (s && s.guardadoEn) {
+        var f = new Date(s.guardadoEn);
+        document.getElementById('guardado').textContent =
+          'Números guardados el ' + f.toLocaleDateString('es-PE') + '. Se actualizan cuando vuelve la señal.';
+      }
+    } catch (e) {}
+    // Si vuelve la señal, abre TamboRuta solo
+    window.addEventListener('online', function () { location.reload(); });
+  })();
+</script>
+</body>
+</html>

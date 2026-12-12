@@ -70,6 +70,7 @@ import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza'
 import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
+import { imagenLigera } from '@/lib/conexion';
 
 interface Producto {
   id: string;
@@ -811,7 +812,7 @@ export default function TiendaScreen() {
         ]}
       >
         {item.imagenUrl ? (
-          <Image source={{ uri: item.imagenUrl }} style={styles.cardImg} resizeMode="cover" />
+          <Image source={{ uri: imagenLigera(item.imagenUrl, 400) }} style={styles.cardImg} resizeMode="cover" />
         ) : (
           <View style={styles.cardImgPlaceholder}>
             <Package color="#9ca3af" size={28} />
@@ -1255,7 +1256,7 @@ export default function TiendaScreen() {
                       >
                         {p.imagenUrl ? (
                           <Image
-                            source={{ uri: p.imagenUrl }}
+                            source={{ uri: imagenLigera(p.imagenUrl, 360) }}
                             style={{ width: '100%', height: 80, borderRadius: 12, marginBottom: 8 }}
                             resizeMode="cover"
                           />
@@ -2128,7 +2129,7 @@ export default function TiendaScreen() {
                 >
                   {item.imagenUrl ? (
                     <Image
-                      source={{ uri: item.imagenUrl }}
+                      source={{ uri: imagenLigera(item.imagenUrl, 300) }}
                       style={{ width: 60, height: 60, borderRadius: 10 }}
                     />
                   ) : (

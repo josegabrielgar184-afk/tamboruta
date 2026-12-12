@@ -65,6 +65,7 @@ import { marcarPasoEmbudo } from '@/lib/embudo';
 import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
+import { useModoLiviano } from '@/lib/conexion';
 import {
   CATEGORIA_AL_DIA,
   estaFijado,
@@ -365,6 +366,15 @@ export default function RutasScreen() {
     'todas'
   );
   const [mostrarMapaRadar, setMostrarMapaRadar] = useState(true);
+  // 🪶 Modo liviano (señal lenta o ahorro de datos): el mapa empieza oculto
+  const { liviano: modoLiviano } = useModoLiviano();
+  const mapaAjustadoRef = useRef(false);
+  useEffect(() => {
+    if (modoLiviano && !mapaAjustadoRef.current) {
+      mapaAjustadoRef.current = true;
+      setMostrarMapaRadar(false);
+    }
+  }, [modoLiviano]);
   const [centroRadar, setCentroRadar] = useState<Coordenada>({
     latitude: TAMBOGRANDE_DEFAULT.latitude,
     longitude: TAMBOGRANDE_DEFAULT.longitude,
@@ -1662,6 +1672,12 @@ export default function RutasScreen() {
         </View>
       )}
 
+      {modoLiviano && !mostrarMapaRadar && (
+        <Text style={styles.avisoLiviano}>
+          🪶 Modo liviano: mapa oculto para ahorrar datos. Toca "Mapa" si lo necesitas.
+        </Text>
+      )}
+
       {/* 🔥 Al Día: tarjeta propia, separada de las tiendas verificadas */}
       {!viajeActivo && (
         <Pressable
@@ -1955,7 +1971,14 @@ export default function RutasScreen() {
           gap: 6,
         }}
       >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        {/* Filtros: solo con cuenta (los invitados no ven pedidos). Ancho limitado: no se meten bajo "Mapa" */}
+        {Boolean(uid) ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingRight: 4 }}
+        >
           <Pressable
             onPress={() => setFiltroLista('todas')}
             style={[styles.filterChip, filtroLista === 'todas' && styles.filterChipActivo]}
@@ -1993,6 +2016,9 @@ export default function RutasScreen() {
             </Pressable>
           )}
         </ScrollView>
+        ) : (
+          <View style={{ flex: 1 }} />
+        )}
 
         <Pressable
           onPress={() => setMostrarMapaRadar(!mostrarMapaRadar)}
@@ -3596,6 +3622,13 @@ const styles = StyleSheet.create({
   },
   novedadCardFlash: { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
   novedadCardMural: { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  avisoLiviano: {
+    marginHorizontal: 20,
+    marginBottom: 8,
+    fontSize: 12,
+    color: '#6b7280',
+    fontWeight: '700',
+  },
   consejoOfertas: {
     backgroundColor: '#ecfdf5',
     borderRadius: 12,

@@ -69,6 +69,7 @@ import { obtenerResumenVisitas, type ResumenVisitas } from '@/lib/visitas';
 import { URL_INVITACION_TIKTOK, URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import { consultaAlDiaPorRevisar } from '@/lib/aldia';
 import { invalidarCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
+import PanelPueblo from '@/components/admin/PanelPueblo';
 import { ORIGENES_EMBUDO, PASOS_EMBUDO, leerEmbudo, valorEmbudo, type DatosEmbudo } from '@/lib/embudo';
 import {
   DIAS_PRUEBA_GRATIS,
@@ -138,6 +139,7 @@ type AdminTab =
   | 'equipo'
   | 'soporte'
   | 'metricas'
+  | 'pueblo'
   | 'config';
 
 interface ChoferAliado {
@@ -1277,6 +1279,7 @@ export default function AdminDashboardScreen() {
       urgente: soporteSinAtender > 0,
     },
     { id: 'metricas', etiqueta: '📊 Métricas', color: '#0d9488' },
+    { id: 'pueblo', etiqueta: '⛈️ Alerta y teléfonos', color: '#b91c1c' },
     ...(esSuperAdmin ? [{ id: 'config' as AdminTab, etiqueta: '🔑 Mi QR', color: '#7c3aed' }] : []),
   ];
 
@@ -2873,6 +2876,8 @@ export default function AdminDashboardScreen() {
               })
           )}
         </ScrollView>
+      ) : tab === 'pueblo' ? (
+        <PanelPueblo autor={user?.nombre || 'Admin'} />
       ) : tab === 'metricas' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
           <View

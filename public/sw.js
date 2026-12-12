@@ -6,17 +6,27 @@
  *    Cada despliegue genera nombres nuevos, así que no hay riesgo de servir código viejo.
  *  - Otros archivos propios (íconos, imágenes de /assets): red primero, caché como respaldo.
  *  - Firebase, Cloudinary, mapas y demás dominios externos: no se tocan.
+ *  - /offline.html (teléfonos de emergencia) se guarda al instalar: si no hay señal y
+ *    tampoco hay copia de la app, se muestra esa página en vez de un error.
  *
  * Al cambiar este archivo, el navegador instala la versión nueva, que toma control al
  * instante (skipWaiting + clients.claim) y borra las cachés de versiones anteriores.
  */
-const VERSION = 'v4-2026-12-10';
+const VERSION = 'v5-2026-12-12';
 const CACHE_PAGINAS = `tamboruta-paginas-${VERSION}`;
 const CACHE_ESTATICOS = `tamboruta-estaticos-${VERSION}`;
 const MAX_ESTATICOS = 60;
 
-self.addEventListener('install', () => {
+const PRECARGA = ['/offline.html', '/icons/icon-192.png'];
+
+self.addEventListener('install', (event) => {
   self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(CACHE_PAGINAS)
+      .then((cache) => cache.addAll(PRECARGA))
+      .catch(() => {}) // si falla (sin señal al instalar), se reintenta en la próxima versión
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -49,14 +59,22 @@ async function limitarCache(nombre, maximo) {
 
 async function redPrimeroPagina(req) {
   const cache = await caches.open(CACHE_PAGINAS);
+  const url = new URL(req.url);
   try {
     // Sin opciones extra: el navegador no permite RequestInit en peticiones de navegación
     const res = await fetch(req);
-    if (res && res.ok) cache.put('/index.html', res.clone());
+    if (res && res.ok && url.pathname !== '/offline.html') cache.put('/index.html', res.clone());
     return res;
   } catch {
+    if (url.pathname === '/offline.html') {
+      const pagina = await cache.match('/offline.html');
+      if (pagina) return pagina;
+    }
     const copia = (await cache.match('/index.html')) || (await cache.match(req));
     if (copia) return copia;
+    // Sin copia de la app: página de emergencia con los teléfonos (guardada al instalar)
+    const emergencia = await cache.match('/offline.html');
+    if (emergencia) return emergencia;
     return new Response(
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<body style="font-family:sans-serif;text-align:center;padding:40px">' +

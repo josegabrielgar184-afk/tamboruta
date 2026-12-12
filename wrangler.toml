@@ -1,0 +1,5 @@
+# Cloudflare Pages · TamboRuta (https://tamboruta.pages.dev)
+# Publicar:  npm run deploy:cf   (compila la web y la sube con Wrangler)
+name = "tamboruta"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-12-01"

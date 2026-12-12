@@ -17,6 +17,7 @@ import { MessageSquare, Home, Store, User, Shield, MessageCircle } from '@/compo
 import { auth, db } from "@/lib/firebase";
 import { useAuthStore } from "@/store/useAuthStore";
 import { DIAS_PRUEBA_GRATIS, activarPruebaGratis } from "@/lib/membresias";
+import BannerAlerta from "@/components/BannerAlerta";
 function mostrarAlerta(titulo: string, mensaje: string) {
   if (Platform.OS === "web") {
     window.alert(`${titulo}: ${mensaje}`);
@@ -209,6 +210,8 @@ export default function TabsLayout() {
 
   return (
     <>
+      {/* ⛈️ Alerta del pueblo (lluvia, luz, trocha, agua): arriba de todas las pestañas */}
+      <BannerAlerta />
       <Tabs
         screenOptions={{
           headerShown: false,

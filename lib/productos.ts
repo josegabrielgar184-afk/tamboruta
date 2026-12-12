@@ -152,7 +152,8 @@ export async function actualizarProducto(productoId: string, datos: DatosProduct
 // Compartir el enlace del catálogo (sin abrir WhatsApp directamente)
 // ---------------------------------------------------------------------------
 /** Dominio público de la versión web (Vercel). Confirmar si se usa otro dominio. */
-export const URL_WEB_PUBLICA = 'https://tamboruta.vercel.app';
+// Hosting gratuito en Cloudflare Pages (ver wrangler.toml). Cambiar aquí si se usa dominio propio.
+export const URL_WEB_PUBLICA = 'https://tamboruta.pages.dev';
 
 /**
  * Enlace general para invitar por WhatsApp. El "?ref=wa" permite que el Pulso Admin

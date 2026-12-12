@@ -33,6 +33,7 @@ import { compartirPublicacion, etiquetaPublicacion } from '@/lib/compartir';
 import { contieneTextoProhibido } from '@/lib/textoMural';
 import { guardarRutaRetorno } from '@/lib/navegacion';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import { imagenLigera } from '@/lib/conexion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 
 /**
@@ -282,7 +283,7 @@ export default function TemaCompartidoScreen() {
             <Text style={s.descripcion}>{pub.descripcion}</Text>
 
             {pub.fotoUrl ? (
-              <Image source={{ uri: pub.fotoUrl }} style={s.foto} resizeMode="cover" />
+              <Image source={{ uri: imagenLigera(pub.fotoUrl, 800) }} style={s.foto} resizeMode="cover" />
             ) : null}
 
             <Text style={s.autor}>

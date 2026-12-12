@@ -50,6 +50,7 @@ import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { pedirMotivoYReportar } from '@/lib/reportes';
 import { contieneTextoProhibido } from '@/lib/textoMural';
 import { compartirPublicacion } from '@/lib/compartir';
+import { imagenLigera } from '@/lib/conexion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 import {
   CATEGORIA_AL_DIA,
@@ -219,6 +220,7 @@ export default function MuralScreen() {
   const [moderandoId, setModerandoId] = useState<string | null>(null);
   const reaccionandoRef = useRef<string | null>(null);
   const [ordenAlDia, setOrdenAlDia] = useState<'recientes' | 'populares'>('recientes');
+  const [verReglasAlDia, setVerReglasAlDia] = useState(false);
 
   // Modo Mirón: leer es libre; publicar o comentar pide entrar con cuenta
   const pedirCuenta = (accion: string) => {
@@ -683,8 +685,7 @@ export default function MuralScreen() {
         <View style={styles.avisoSeguridad}>
           <ShieldAlert color="#92400e" size={16} />
           <Text style={{ color: '#92400e', fontSize: 11, fontWeight: '700', flex: 1 }}>
-            Espacio Público Seguro: los comentarios son visibles para toda la comunidad. Coordina
-            aquí mismo: se bloquean celulares, enlaces y faltas de respeto. Usa ⚑ para reportar.
+            Espacio seguro y público: sin celulares, enlaces ni insultos. Usa ⚑ para reportar.
           </Text>
         </View>
       </View>
@@ -800,11 +801,25 @@ export default function MuralScreen() {
         ListHeaderComponent={
           enAlDia ? (
             <View>
-              <View style={styles.reglasAlDia}>
+              {/* Reglas plegables: completas si no hay temas o si el vecino las abre */}
+              <Pressable
+                onPress={() => setVerReglasAlDia((v) => !v)}
+                style={styles.reglasAlDia}
+                accessibilityLabel="Ver reglas de Al Día"
+              >
                 <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
-                <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
-                <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
-              </View>
+                {verReglasAlDia || publicacionesFiltradas.length === 0 ? (
+                  <>
+                    <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
+                    <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.reglasTxt}>
+                    🚫 Sin nombres de vecinos ni acusaciones ·{' '}
+                    <Text style={{ fontWeight: '900', textDecorationLine: 'underline' }}>Ver reglas</Text>
+                  </Text>
+                )}
+              </Pressable>
 
               <View style={styles.filaOrden}>
                 {(
@@ -842,7 +857,7 @@ export default function MuralScreen() {
                       <Text style={styles.itemRevisionTexto}>{t.descripcion}</Text>
                       {t.fotoUrl ? (
                         <Image
-                          source={{ uri: t.fotoUrl }}
+                          source={{ uri: imagenLigera(t.fotoUrl, 600) }}
                           style={{ width: '100%', height: 140, borderRadius: 10, marginTop: 6 }}
                           resizeMode="cover"
                         />
@@ -1059,7 +1074,7 @@ export default function MuralScreen() {
 
               {item.fotoUrl ? (
                 <Image
-                  source={{ uri: item.fotoUrl }}
+                  source={{ uri: imagenLigera(item.fotoUrl, 700) }}
                   style={{ width: '100%', height: 190, borderRadius: 14, marginBottom: 10 }}
                   resizeMode="cover"
                 />

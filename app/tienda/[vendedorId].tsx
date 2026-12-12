@@ -39,6 +39,7 @@ import {
 import { pedirMotivoYReportar } from '@/lib/reportes';
 import { SelloConfianza } from '@/components/SelloConfianza';
 import { guardarRutaRetorno } from '@/lib/navegacion';
+import { imagenLigera } from '@/lib/conexion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 
 interface Producto {
@@ -153,7 +154,7 @@ export default function StoreProfileScreen() {
   const renderCard = ({ item }: { item: Producto }) => (
     <View style={[styles.gridCard, !localAbierto && { opacity: 0.72, backgroundColor: '#f3f4f6' }]}>
       {item.imagenUrl ? (
-        <Image source={{ uri: item.imagenUrl }} style={styles.cardImg} resizeMode="cover" />
+        <Image source={{ uri: imagenLigera(item.imagenUrl, 400) }} style={styles.cardImg} resizeMode="cover" />
       ) : (
         <View style={styles.cardImgPlaceholder}>
           <Package color="#9ca3af" size={26} />
