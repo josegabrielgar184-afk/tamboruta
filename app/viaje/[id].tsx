@@ -54,6 +54,7 @@ import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import { SelloConfianza } from '@/components/SelloConfianza';
 import { reportarEstafaDirecto } from '@/lib/reportes';
 import { celularDePerfil, llamarA, registrarContacto } from '@/lib/contacto';
+import { publicarCelularEnViaje, useCelularChoferEnViaje } from '@/lib/contactoPrivado';
 
 const ZONA_DEFAULT = {
   latitude: -4.9268,
@@ -208,6 +209,16 @@ export default function ViajeChatScreen() {
   const [placaConfirmada, setPlacaConfirmada] = useState(false);
   const [placaReportada, setPlacaReportada] = useState(false);
   const choferUidViaje = (chatData as any)?.choferUid as string | undefined;
+
+  // 🔒 📞 Celular del chofer: ya no está en su perfil público. El chofer lo copia al viaje al abrirlo
+  // (chats/{id}/privado/contacto) y el pasajero solo puede leerlo mientras el viaje está en curso.
+  const viajeEnCurso = (chatData as any)?.estado === 'en_curso';
+  useEffect(() => {
+    if (!esChofer || !chatId || !viajeEnCurso || !user?.uid) return;
+    if (choferUidViaje && choferUidViaje !== user.uid) return;
+    publicarCelularEnViaje(String(chatId), user.uid);
+  }, [esChofer, chatId, viajeEnCurso, user?.uid, choferUidViaje]);
+  const celularChoferViaje = useCelularChoferEnViaje(chatId ? String(chatId) : null, !esChofer && viajeEnCurso);
 
   useEffect(() => {
     if (esChofer || !choferUidViaje) return;
@@ -925,10 +936,10 @@ export default function ViajeChatScreen() {
         {!esChofer &&
           info?.estado !== 'finalizado' &&
           info?.estado !== 'cancelado' &&
-          celularDePerfil(perfilChofer) && (
+          (celularChoferViaje || celularDePerfil(perfilChofer)) && (
             <Pressable
               onPress={() => {
-                const tel = celularDePerfil(perfilChofer);
+                const tel = celularChoferViaje || celularDePerfil(perfilChofer);
                 if (!tel) return;
                 registrarContacto('llamada_chofer');
                 llamarA(tel);

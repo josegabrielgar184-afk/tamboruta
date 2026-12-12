@@ -22,7 +22,8 @@ export default function ContactosTienda({ perfil, uid }: { perfil: any; uid?: st
     const falta: string[] = [];
     if (!esCuentaVerificada(perfil)) falta.push('el sello 🛡️ Verificado');
     if (!PLANES_CON_WHATSAPP.includes(String(perfil.plan || ''))) falta.push('el plan 🥈 Plata o 🥇 Oro');
-    if (!perfil.celular && !perfil.whatsappTienda && !perfil.telefono) falta.push('tu celular en el perfil');
+    if (perfil.tieneWhatsapp !== true && !perfil.celular && !perfil.whatsappTienda && !perfil.telefono)
+      falta.push('tu celular en Perfil → "📱 Mi celular"');
     return (
       <View style={[s.caja, s.cajaGris]}>
         <Text style={s.titulo}>💬 WhatsApp directo para tu tienda</Text>

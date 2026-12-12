@@ -15,6 +15,7 @@ import { Tabs, useRouter } from "expo-router";
 import { onSnapshot, doc, setDoc, collection, query, where } from "firebase/firestore";
 import { MessageSquare, Home, Store, User, Shield, MessageCircle } from '@/components/iconos';
 import { auth, db } from "@/lib/firebase";
+import { guardarContactoPrivado } from "@/lib/contactoPrivado";
 import { useAuthStore } from "@/store/useAuthStore";
 import { DIAS_PRUEBA_GRATIS, activarPruebaGratis } from "@/lib/membresias";
 import BannerAlerta from "@/components/BannerAlerta";
@@ -180,10 +181,22 @@ export default function TabsLayout() {
 
     try {
       setGuardando(true);
+      // 🔒 Teléfono y Yape van al documento PRIVADO; el perfil público nunca guarda números
+      const { telefono, yapeTienda, ...datosPublicos } = datos;
+      await guardarContactoPrivado(
+        uid,
+        {
+          ...(telefono.trim() ? { celular: telefono.trim() } : {}),
+          ...(yapeTienda.trim() ? { yape: yapeTienda.trim() } : {}),
+          // La tienda usa su Yape como celular de contacto si no tiene otro
+          ...(rol === "tienda" && !telefono.trim() && yapeTienda.trim() ? { celular: yapeTienda.trim() } : {}),
+        },
+        rol
+      );
       await setDoc(
         doc(db, "usuarios", uid),
         {
-          ...datos,
+          ...datosPublicos,
           nombre: rol === "tienda" ? datos.nombreTienda.trim() : datos.nombre.trim(),
           rol,
           tipoVehiculo: rol === "chofer" ? tipoVehiculo : null,

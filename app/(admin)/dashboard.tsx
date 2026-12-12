@@ -990,6 +990,8 @@ export default function AdminDashboardScreen() {
             aprobarMembresias: true,
             aprobarFlash: true,
             moderarMural: true,
+            // ⛈️ Alerta del Pueblo: solo si el Super Admin lo autoriza (Equipo → interruptor)
+            alertaPueblo: false,
           },
         });
         mostrarAlerta(
@@ -1004,7 +1006,7 @@ export default function AdminDashboardScreen() {
 
   const togglePermisoAyudante = async (
     targetUser: any,
-    clave: 'aprobarMembresias' | 'aprobarFlash' | 'moderarMural'
+    clave: 'aprobarMembresias' | 'aprobarFlash' | 'moderarMural' | 'alertaPueblo'
   ) => {
     if (!esSuperAdmin) return;
     const actuales = targetUser.permisos || {
@@ -1012,10 +1014,12 @@ export default function AdminDashboardScreen() {
       aprobarFlash: true,
       moderarMural: true,
     };
+    // alertaPueblo solo vale si es true explícito (firestore.rules); el resto, si no es false
+    const valorActual = clave === 'alertaPueblo' ? actuales[clave] === true : actuales[clave] !== false;
     await updateDoc(doc(db, 'usuarios', targetUser.id), {
       permisos: {
         ...actuales,
-        [clave]: !actuales[clave],
+        [clave]: !valorActual,
       },
     }).catch(() => {});
   };
@@ -2787,6 +2791,21 @@ export default function AdminDashboardScreen() {
                         onValueChange={() => togglePermisoAyudante(u, 'moderarMural')}
                       />
                     </View>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, color: '#374151', flex: 1, paddingRight: 8 }}>
+                        ⛈️ Publicar o apagar la Alerta del Pueblo
+                      </Text>
+                      <Switch
+                        value={perms.alertaPueblo === true}
+                        onValueChange={() => togglePermisoAyudante(u, 'alertaPueblo')}
+                      />
+                    </View>
                   </View>
                 )}
               </View>
@@ -2916,7 +2935,12 @@ export default function AdminDashboardScreen() {
           )}
         </ScrollView>
       ) : tab === 'pueblo' ? (
-        <PanelPueblo autor={user?.nombre || 'Admin'} />
+        <PanelPueblo
+          autor={user?.nombre || 'Admin'}
+          esSuperAdmin={esSuperAdmin}
+          puedeAlerta={esSuperAdmin || permisosUser.alertaPueblo === true}
+          puedeMural={esSuperAdmin || permisosUser.moderarMural !== false}
+        />
       ) : tab === 'metricas' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
           <View

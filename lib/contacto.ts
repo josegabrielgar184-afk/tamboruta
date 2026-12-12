@@ -14,8 +14,10 @@ import { esDispositivoStaff } from '@/lib/visitas';
  *
  * Conteos:
  *  - metricas_diarias/{fecha}.contactos.{tipo} y .contactosTienda.{uid}  → funciona YA (Panel Admin)
- *  - contactos_tienda/{uid}_{AAAA-MM}.total → lo que verá cada tienda en su panel.
- *    Necesita una regla nueva: empezará a contar cuando se publique el Bloque 6.
+ *  - contactos_tienda/{uid}_{AAAA-MM}.total → lo que ve cada tienda en su panel (regla del Bloque 6:
+ *    solo sube de 1 en 1 y solo la tienda dueña y el staff lo leen).
+ *
+ * 🔒 Los números ya no están en el perfil público: ver lib/contactoPrivado.ts.
  */
 
 export type TipoContacto = 'llamada_chofer' | 'central_whatsapp' | 'whatsapp_tienda';
@@ -33,7 +35,7 @@ export function whatsappPe(texto?: string | null): string | null {
   return /^519\d{8}$/.test(d) ? d : null;
 }
 
-/** Celular de un perfil (usa el campo que tenga) */
+/** Celular de un perfil antiguo (antes del Bloque 6 vivía en el perfil público) */
 export function celularDePerfil(p: any): string | null {
   return whatsappPe(p?.whatsappTienda || p?.celular || p?.telefono || null);
 }
@@ -86,7 +88,7 @@ export async function registrarContacto(tipo: TipoContacto, tiendaUid?: string):
     );
     if (tipo === 'whatsapp_tienda' && tiendaUid) {
       const mes = mesActual();
-      // Necesita la regla de contactos_tienda (Bloque 6). Mientras tanto falla en silencio.
+      // contactos_tienda (Bloque 6): +1 por vecino y por día; falla en silencio sin señal
       setDoc(
         doc(db, 'contactos_tienda', `${tiendaUid}_${mes}`),
         { tiendaUid, mes, total: increment(1) },
@@ -104,7 +106,7 @@ export async function leerContactosTiendaMes(tiendaUid: string): Promise<number 
     const snap = await getDoc(doc(db, 'contactos_tienda', `${tiendaUid}_${mesActual()}`));
     return snap.exists() ? Number((snap.data() as any).total || 0) : 0;
   } catch {
-    return null; // sin permiso todavía (Bloque 6) o sin señal
+    return null; // sin señal (o reglas del Bloque 6 aún no publicadas)
   }
 }
 
@@ -151,7 +153,8 @@ export function tiendaTieneWhatsappDirecto(t: any): boolean {
   if (!esCuentaVerificada(t)) return false;
   if (!PLANES_CON_WHATSAPP.includes(String(t.plan || ''))) return false;
   if (estadoPlan(t).tipo === 'vencido') return false;
-  return Boolean(celularDePerfil(t));
+  // tieneWhatsapp: la tienda guardó su celular (privado). celularDePerfil: cuentas aún sin migrar.
+  return t.tieneWhatsapp === true || Boolean(celularDePerfil(t));
 }
 
 export function mensajeWhatsappTienda(nombreTienda: string, producto?: { nombre?: string; precio?: any } | null) {

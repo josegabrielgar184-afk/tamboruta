@@ -19,6 +19,7 @@ import { auth, db } from '@/lib/firebase';
 import { esCorreoSuperAdmin } from '@/lib/admin';
 import { esCorreoInterno } from '@/lib/acceso';
 import { activarPruebaGratis } from '@/lib/membresias';
+import { guardarContactoPrivado, migrarContactoPublico, tieneContactoPublicoLegacy } from '@/lib/contactoPrivado';
 import type { Rol, Usuario } from '@/types';
 
 /** Roles que un usuario puede pedirse a sí mismo. Los roles de admin solo los asigna el Super Admin. */
@@ -95,7 +96,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           uid: fbUser.uid,
           email: emailNorm,
           nombre: fbUser.displayName || 'Usuario Google',
-          celular: '',
           rol: 'cliente',
           caserio: 'CP3',
           strikes: 0,
@@ -110,7 +110,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           { merge: true }
         );
         // esSuperAdmin solo vive en memoria para mostrar el panel (no se guarda en Firestore)
-        perfil = { ...nuevo, esSuperAdmin: esAdmin };
+        perfil = { ...nuevo, celular: '', esSuperAdmin: esAdmin };
       }
 
       set({ user: perfil, firebaseUser: fbUser });
@@ -136,7 +136,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         uid: cred.user.uid,
         email: emailNorm,
         nombre: data.nombre,
-        celular: data.celular,
         rol: 'cliente',
         caserio: data.caserio,
         ...(esCorreoInterno(email) ? { accesoConCelular: true } : {}),
@@ -150,7 +149,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         ...nuevo,
         createdAt: serverTimestamp(),
       });
-      set({ user: { ...nuevo, esSuperAdmin: esAdmin }, firebaseUser: cred.user });
+      // 🔒 El celular va al documento PRIVADO (usuarios/{uid}/privado/contacto), nunca al perfil público
+      if (data.celular) await guardarContactoPrivado(cred.user.uid, { celular: data.celular }).catch(() => {});
+      set({ user: { ...nuevo, celular: data.celular, esSuperAdmin: esAdmin }, firebaseUser: cred.user });
     } finally {
       set({ loading: false });
     }
@@ -208,6 +209,10 @@ async function cargarPerfil(uid: string, email?: string | null, emailVerificado?
   }
 
   const d = snap.data() as any;
+  // 🔒 Cuentas antiguas: el celular/Yape pasa del perfil público al documento privado (1 sola vez)
+  if (tieneContactoPublicoLegacy(d)) {
+    migrarContactoPublico(uid, d).catch(() => {});
+  }
   const esSuperAdmin =
     esAdminEmail ||
     d.esSuperAdmin === true ||

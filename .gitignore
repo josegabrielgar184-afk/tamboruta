@@ -1,5 +1,10 @@
 node_modules/
 .env
+
+# 🔒 TamboRuta · clave de servicio de Firebase y respaldos: NUNCA subir a GitHub
+scripts/clave-servicio.json
+*firebase-adminsdk*.json
+respaldos/
 vite.config.js.timestamp-*.mjs
 vite.config.mjs.timestamp-*.mjs
 vite.config.cjs.timestamp-*.mjs

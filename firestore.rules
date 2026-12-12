@@ -10,7 +10,13 @@ rules_version = '2';
 //   - Los roles de admin (esSuperAdmin, esAyudante, rol admin/moderador) solo los asigna el Super Admin.
 //   - plan / fechaVencimiento / pruebaUsada solo los cambia el staff, salvo la prueba
 //     gratis ÚNICA (activarPruebaGratis) y el descuento de 1 cupo Flash gratis.
-//   - DNI y fotos de documentos viven solo en verificaciones/{uid}.
+//   - DNI y fotos de documentos viven solo en verificaciones/{uid}, y solo como ENLACE https
+//     (la imagen está en Cloudinary): nunca una imagen dentro de Firestore.
+//   - Bloque 6 · Celulares PRIVADOS: el perfil público ya no guarda números.
+//       usuarios/{uid}/privado/contacto  → dueño + staff
+//       usuarios/{uid}/privado/negocio   → tiendas verificadas con plan Plata/Oro vigente
+//       chats/{viaje}/privado/contacto   → pasajero y chofer SOLO con el viaje 'en_curso'
+//   - Sello de verificación, prioridad de reportes de estafa y contadores: protegidos.
 // =============================================================================
 
 service cloud.firestore {
@@ -110,6 +116,13 @@ service cloud.firestore {
       );
     }
 
+    // Permisos que el Super Admin debe dar EXPLÍCITAMENTE (por defecto: no)
+    function staffAutorizado(permiso) {
+      return isSuperAdmin() || (
+        isStaff() && myUserData().get('permisos', {}).get(permiso, false) == true
+      );
+    }
+
     // -------------------------------------------------------------------------
     // usuarios/{userId} — perfil PÚBLICO (los datos privados van en verificaciones)
     // -------------------------------------------------------------------------
@@ -117,11 +130,23 @@ service cloud.firestore {
       return ['dniNumero', 'fotoDniUrl', 'fotoPlacaUrl'];
     }
 
+    // 🔒 Celulares y Yape: ya no van en el perfil público (solo se pueden BORRAR de ahí).
+    // Viven en usuarios/{uid}/privado/contacto (ver lib/contactoPrivado.ts).
+    function camposContactoPrivado() {
+      return ['celular', 'telefono', 'whatsappTienda', 'yapeTienda'];
+    }
+
+    // 🛡️ Sello de verificación: lo pone solo el staff (Panel Admin → alternarVerificacion)
+    function camposSelloVerificacion() {
+      return ['verificadoEn', 'verificacionDetalle', 'verificadoPor'];
+    }
+
     // Nunca los cambia el propio usuario
     function camposSoloStaff() {
       return ['esSuperAdmin', 'esAyudante', 'permisos', 'rolAnterior',
               'calificacion_promedio', 'calificacionTotal', 'calificacionVotos',
-              'strikes', 'bloqueadoHasta', 'mesesPagados', 'uid'];
+              'strikes', 'bloqueadoHasta', 'mesesPagados', 'uid', 'sancionadoPor',
+              'verificadoEn', 'verificacionDetalle', 'verificadoPor'];
     }
 
     // Campos de membresía: solo staff, salvo prueba gratis única o descuento de cupo Flash
@@ -181,6 +206,11 @@ service cloud.firestore {
         // DNI/fotos: solo se pueden BORRAR del perfil público, nunca agregar ni cambiar
         && !diff.addedKeys().hasAny(camposPrivadosVerificacion())
         && !diff.changedKeys().hasAny(camposPrivadosVerificacion())
+        // 🔒 Celulares: igual, solo se pueden BORRAR (migración al documento privado)
+        && !diff.addedKeys().hasAny(camposContactoPrivado())
+        && !diff.changedKeys().hasAny(camposContactoPrivado())
+        // "Tiene WhatsApp" (sin el número): solo verdadero/falso
+        && (!cambios.hasAny(['tieneWhatsapp']) || request.resource.data.tieneWhatsapp is bool)
         && (!cambios.hasAny(['rol']) || request.resource.data.rol in rolesPublicos())
         && (!cambios.hasAny(['estadoVerificacion'])
             || request.resource.data.estadoVerificacion == 'pendiente')
@@ -213,6 +243,34 @@ service cloud.firestore {
       );
     }
 
+    // 💬 Mismo criterio que tiendaTieneWhatsappDirecto() en lib/contacto.ts
+    function tiendaConWhatsappDirecto(userId) {
+      let t = get(userPath(userId)).data;
+      return t.get('rol', '') == 'tienda'
+        && t.get('estadoVerificacion', '') == 'verificado'
+        && t.get('plan', '') in ['plata', 'platino', 'oro', 'premium']
+        && t.get('fechaVencimiento', 0) is number
+        && t.get('fechaVencimiento', 0) > ahoraMs();
+    }
+
+    // Solo dígitos (lib/contactoPrivado.ts normaliza "987 654 321" → "51987654321")
+    function privadoValido(docId) {
+      let d = request.resource.data;
+      return (
+        docId == 'contacto'
+        && d.keys().hasOnly(['celular', 'yape', 'actualizadoEn'])
+        && d.get('celular', '') is string
+        && d.get('celular', '').matches('^[0-9]{0,15}$')
+        && d.get('yape', '') is string
+        && d.get('yape', '').matches('^[0-9]{0,15}$')
+      ) || (
+        docId == 'negocio'
+        && d.keys().hasOnly(['whatsapp', 'actualizadoEn'])
+        && d.whatsapp is string
+        && d.whatsapp.matches('^519[0-9]{8}$')
+      );
+    }
+
     match /usuarios/{userId} {
       // Cada uno lee su perfil; el staff todo; los perfiles de choferes y tiendas son
       // públicos (radar de motos, catálogo y página del vendedor, también para invitados).
@@ -230,9 +288,11 @@ service cloud.firestore {
         && request.resource.data.get('calificacion_promedio', 5) == 5
         && !request.resource.data.keys().hasAny(['esSuperAdmin', 'esAyudante', 'permisos',
               'rolAnterior', 'calificacionTotal', 'calificacionVotos', 'bloqueadoHasta',
-              'mesesPagados', 'estadoVerificacion', 'cancelacionesViaje'])
+              'mesesPagados', 'estadoVerificacion', 'cancelacionesViaje', 'sancionadoPor'])
         && !request.resource.data.keys().hasAny(camposMembresia())
         && !request.resource.data.keys().hasAny(camposPrivadosVerificacion())
+        && !request.resource.data.keys().hasAny(camposContactoPrivado())
+        && !request.resource.data.keys().hasAny(camposSelloVerificacion())
       );
 
       allow update: if autoEdicionPerfilOk(userId)
@@ -240,27 +300,75 @@ service cloud.firestore {
         || edicionStaffOk();
 
       allow delete: if isSuperAdmin();
+
+      // -----------------------------------------------------------------------
+      // 🔒 usuarios/{userId}/privado/{docId} — celulares PRIVADOS (Bloque 6)
+      //   contacto: { celular, yape }  → solo el dueño y el staff
+      //   negocio:  { whatsapp }       → además, cualquiera SOLO si la tienda está verificada
+      //                                   y con plan Plata/Oro vigente (💬 WhatsApp directo)
+      // -----------------------------------------------------------------------
+      match /privado/{docId} {
+        allow read: if isOwner(userId)
+          || isStaff()
+          || (docId == 'negocio' && tiendaConWhatsappDirecto(userId));
+
+        allow create, update: if (isOwner(userId) || isStaff()) && privadoValido(docId);
+
+        allow delete: if isOwner(userId) || isSuperAdmin();
+      }
     }
 
     // -------------------------------------------------------------------------
     // verificaciones/{userId} — DNI y fotos (PRIVADO: dueño + staff)
+    // Las fotos son ENLACES https (Cloudinary); nunca una imagen dentro del documento.
     // -------------------------------------------------------------------------
+    function camposVerificacionPermitidos() {
+      return ['uid', 'tipo', 'estado', 'dniNumero', 'fotoDniUrl', 'fotoPlacaUrl',
+              'declaracionAceptada', 'enviadoEn', 'migradoEn', 'revisadoPor', 'revisadoEn',
+              'motivoRechazo'];
+    }
+
+    // Campos que escribe ESTA operación (al crear: todos)
+    function camposEscritosVerificacion() {
+      return resource == null
+        ? request.resource.data.keys()
+        : request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function enlaceFotoValido(campo) {
+      return !camposEscritosVerificacion().hasAny([campo])
+        || !(campo in request.resource.data)
+        || request.resource.data[campo] == null
+        || (request.resource.data[campo] is string
+            && request.resource.data[campo].matches('^https://[^ ]{1,600}$'));
+    }
+
+    // Solo campos conocidos, fotos como enlace https y DNI de 8 números
+    function verificacionSinImagenes() {
+      return camposEscritosVerificacion().hasOnly(camposVerificacionPermitidos())
+        && enlaceFotoValido('fotoDniUrl')
+        && enlaceFotoValido('fotoPlacaUrl')
+        && (!camposEscritosVerificacion().hasAny(['dniNumero'])
+            || !('dniNumero' in request.resource.data)
+            || request.resource.data.dniNumero.matches('^[0-9]{8}$'));
+    }
+
     match /verificaciones/{userId} {
       allow read: if isOwner(userId) || isStaff();
 
-      allow create: if isStaff() || (
+      allow create: if verificacionSinImagenes() && (isStaff() || (
         isOwner(userId)
         && request.resource.data.uid == userId
         && request.resource.data.get('estado', 'pendiente') == 'pendiente'
-        && !request.resource.data.keys().hasAny(['revisadoPor', 'revisadoEn'])
-      );
+        && !request.resource.data.keys().hasAny(['revisadoPor', 'revisadoEn', 'motivoRechazo'])
+      ));
 
       // El dueño puede reenviar su postulación (vuelve a 'pendiente'), nunca autoaprobarse
-      allow update: if isStaff() || (
+      allow update: if verificacionSinImagenes() && (isStaff() || (
         isOwner(userId)
         && request.resource.data.get('estado', 'pendiente') == 'pendiente'
-        && !clavesCambiadas().hasAny(['uid', 'revisadoPor', 'revisadoEn'])
-      );
+        && !clavesCambiadas().hasAny(['uid', 'revisadoPor', 'revisadoEn', 'motivoRechazo'])
+      ));
 
       allow delete: if isSuperAdmin();
     }
@@ -376,6 +484,29 @@ service cloud.firestore {
       );
 
       allow delete: if isSuperAdmin();
+
+      // 🔒 📞 chats/{chatId}/privado/contacto — celular del chofer para ESTE viaje.
+      // Lo escribe el chofer (debe ser exactamente su celular privado) y solo lo leen los
+      // 2 participantes mientras el viaje está 'en_curso' (al finalizar o cancelar, nadie más).
+      match /privado/{docId} {
+        allow read: if isStaff() || (
+          participanteViaje(get(/databases/$(database)/documents/chats/$(chatId)).data)
+          && get(/databases/$(database)/documents/chats/$(chatId)).data.get('estado', '') == 'en_curso'
+        );
+
+        allow create, update: if signedIn()
+          && docId == 'contacto'
+          && get(/databases/$(database)/documents/chats/$(chatId)).data.get('choferUid', '') == myUid()
+          && get(/databases/$(database)/documents/chats/$(chatId)).data.get('estado', '') == 'en_curso'
+          && request.resource.data.keys().hasOnly(['choferCelular', 'actualizadoEn'])
+          && request.resource.data.choferCelular is string
+          && request.resource.data.choferCelular.size() > 0
+          && request.resource.data.choferCelular
+             == get(/databases/$(database)/documents/usuarios/$(myUid())/privado/contacto).data.get('celular', '');
+
+        allow delete: if isStaff()
+          || participanteViaje(get(/databases/$(database)/documents/chats/$(chatId)).data);
+      }
 
       match /mensajes/{msgId} {
         allow read: if isStaff()
@@ -720,12 +851,30 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // reportes/{id} — moderación (solo el staff resuelve)
     // -------------------------------------------------------------------------
+    // 🚨 prioridad 'estafa' (va primero en el Panel Admin): solo con el mismo criterio que
+    // esMotivoEstafa() en lib/reportes.ts. Ningún otro valor de prioridad es válido.
+    function prioridadReporteValida() {
+      let d = request.resource.data;
+      return !('prioridad' in d) || (
+        d.prioridad == 'estafa'
+        && (
+          d.get('tipo', '') in ['viaje_placa', 'estafa_general']
+          || d.get('motivo', '').lower().matches('.*(estaf|engañ|yape|adelant).*')
+        )
+      );
+    }
+
     match /reportes/{reporteId} {
       allow read: if isStaff() || (signedIn() && resource.data.reportanteUid == myUid());
 
       allow create: if signedIn()
         && request.resource.data.reportanteUid == myUid()
-        && request.resource.data.estado == 'pendiente';
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.get('motivo', '') is string
+        && request.resource.data.get('motivo', '').size() <= 1500
+        && request.resource.data.get('mensajesSnapshot', []).size() <= 25
+        && !request.resource.data.keys().hasAny(['resueltoPor', 'resueltoEn', 'revisadoPor', 'sancion'])
+        && prioridadReporteValida();
 
       allow update, delete: if isStaff();
     }
@@ -747,11 +896,29 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Parámetros globales: QR Yape, video promo, versión mínima (solo Super Admin)
+    // Parámetros globales: QR Yape, video promo, versión mínima, central y teléfonos
+    // del pueblo (solo Super Admin). ⛈️ La Alerta del Pueblo también la pueden publicar
+    // o apagar los ayudantes AUTORIZADOS (Panel Admin → Equipo → "Alerta del Pueblo").
     // -------------------------------------------------------------------------
+    function alertaPuebloValida() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['activa', 'tipo', 'nivel', 'titulo', 'texto', 'creadaEn',
+                               'venceEn', 'actualizadaPor'])
+        && d.activa is bool
+        && d.get('tipo', 'otro') in ['lluvia', 'luz', 'trocha', 'agua', 'otro']
+        && d.get('nivel', 'aviso') in ['aviso', 'urgente']
+        && d.get('titulo', '') is string && d.get('titulo', '').size() <= 80
+        && d.get('texto', '') is string && d.get('texto', '').size() <= 400
+        && d.get('venceEn', 0) is number
+        && d.get('venceEn', 0) <= ahoraMs() + 49 * 60 * 60 * 1000;
+    }
+
     match /configuracion/{docId} {
       allow read: if true;
       allow write: if isSuperAdmin();
+      allow create, update: if docId == 'alerta_pueblo'
+        && staffAutorizado('alertaPueblo')
+        && alertaPuebloValida();
     }
 
     match /config/{docId} {
@@ -803,6 +970,30 @@ service cloud.firestore {
       allow update: if request.resource.data.fecha == fecha
         && request.resource.data.diff(resource.data).removedKeys().size() == 0
         && request.resource.data.diff(resource.data).affectedKeys().size() <= 5;
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // contactos_tienda/{tiendaUid}_{AAAA-MM} — "💬 N vecinos te contactaron este mes"
+    // Lo suma cualquier visitante (también sin cuenta) de 1 en 1; solo lo lee la tienda
+    // dueña y el staff (lib/contacto.ts → registrarContacto / leerContactosTiendaMes).
+    // -------------------------------------------------------------------------
+    match /contactos_tienda/{contadorId} {
+      allow read: if isStaff() || (signedIn() && contadorId.split('_')[0] == myUid());
+
+      allow create: if request.resource.data.keys().hasOnly(['tiendaUid', 'mes', 'total'])
+        && request.resource.data.tiendaUid is string
+        && request.resource.data.mes is string
+        && request.resource.data.mes.matches('^20[0-9]{2}-[01][0-9]$')
+        && contadorId == request.resource.data.tiendaUid + '_' + request.resource.data.mes
+        && request.resource.data.total == 1
+        && get(userPath(request.resource.data.tiendaUid)).data.get('rol', '') == 'tienda';
+
+      allow update: if request.resource.data.keys().hasOnly(['tiendaUid', 'mes', 'total'])
+        && request.resource.data.tiendaUid == resource.data.tiendaUid
+        && request.resource.data.mes == resource.data.mes
+        && request.resource.data.total == resource.data.get('total', 0) + 1;
 
       allow delete: if isSuperAdmin();
     }

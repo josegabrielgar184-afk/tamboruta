@@ -79,6 +79,7 @@ import {
 import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 import { imagenLigera } from '@/lib/conexion';
+import { useWhatsappNegocio, whatsappNegocio } from '@/lib/contactoPrivado';
 
 interface Producto {
   id: string;
@@ -250,10 +251,17 @@ export default function TiendaScreen() {
     const t = tiendaUid ? datosTiendas.get(tiendaUid) : null;
     return t && tiendaTieneWhatsappDirecto(t) ? t : null;
   };
-  const escribirPorWhatsapp = (prod: Producto) => {
+  const escribirPorWhatsapp = async (prod: Producto) => {
     const t = whatsappDeTienda(prod.tiendaUid);
-    const numero = t ? celularDePerfil(t) : null;
-    if (!t || !numero) return;
+    if (!t || !prod.tiendaUid) return;
+    const numero =
+      (prod.tiendaUid === tiendaDelModal ? numeroPrecargado : null) ||
+      celularDePerfil(t) ||
+      (await whatsappNegocio(prod.tiendaUid));
+    if (!numero) {
+      mostrarAlerta('WhatsApp no disponible', 'Esta tienda aún no activó su WhatsApp. Escríbele por el chat de TamboRuta.');
+      return;
+    }
     registrarContacto('whatsapp_tienda', prod.tiendaUid);
     abrirWhatsApp(numero, mensajeWhatsappTienda(prod.tiendaNombre || t.nombreTienda || 'tienda', prod));
   };
@@ -264,6 +272,9 @@ export default function TiendaScreen() {
   const flashIndexRef = useRef(0);
 
   const [modalReserva, setModalReserva] = useState<Producto | null>(null);
+  // 🔒 El número vive en privado (usuarios/{uid}/privado/negocio): se precarga al abrir el pedido
+  const tiendaDelModal = modalReserva && whatsappDeTienda(modalReserva.tiendaUid) ? modalReserva.tiendaUid : null;
+  const numeroPrecargado = useWhatsappNegocio(tiendaDelModal);
   const [cantidadReserva, setCantidadReserva] = useState('1');
   const [dniReserva, setDniReserva] = useState('');
   const [caserioReserva, setCaserioReserva] = useState('');

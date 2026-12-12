@@ -39,8 +39,11 @@ import {
 import { guardarCentral, whatsappPe } from '@/lib/contacto';
 
 /**
- * Panel Admin → "⛈️ Pueblo": publicar la alerta del pueblo y editar los Servicios del Pueblo.
- * Hoy solo el Super Admin puede guardar (firestore.rules: configuracion = solo Super Admin).
+ * Panel Admin → "⛈️ Pueblo".
+ * firestore.rules (Bloque 6):
+ *  - 📊 Pregunta de hoy: staff con permiso "Limpiar avisos del Mural".
+ *  - ⛈️ Alerta del Pueblo: Super Admin y ayudantes autorizados (Equipo → "Alerta del Pueblo").
+ *  - 📲 Central y ☎️ Teléfonos: solo el Super Admin.
  */
 
 const DURACIONES = [3, 6, 12, 24, 48];
@@ -52,17 +55,34 @@ function aviso(titulo: string, mensaje: string) {
 
 function errorPermiso(e: any) {
   return String(e?.code || '').includes('permission')
-    ? 'Por ahora solo el Super Admin puede guardar esto.'
+    ? 'Tu cuenta no tiene permiso para guardar esto. Pídeselo al Super Admin.'
     : 'No se pudo guardar. Revisa tu señal.';
 }
 
-export default function PanelPueblo({ autor }: { autor: string }) {
+export default function PanelPueblo({
+  autor,
+  esSuperAdmin = false,
+  puedeAlerta = false,
+  puedeMural = false,
+}: {
+  autor: string;
+  esSuperAdmin?: boolean;
+  puedeAlerta?: boolean;
+  puedeMural?: boolean;
+}) {
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
-      <EditorPregunta autor={autor} />
-      <EditorCentral autor={autor} />
-      <EditorAlerta autor={autor} />
-      <EditorServicios autor={autor} />
+      {puedeMural && <EditorPregunta autor={autor} />}
+      {puedeAlerta && <EditorAlerta autor={autor} />}
+      {esSuperAdmin && <EditorCentral autor={autor} />}
+      {esSuperAdmin && <EditorServicios autor={autor} />}
+      {!esSuperAdmin && (
+        <Text style={[s.sub, { textAlign: 'center' }]}>
+          {puedeAlerta
+            ? 'La central y los teléfonos del pueblo solo los cambia el Super Admin.'
+            : 'Para publicar la ⛈️ Alerta del Pueblo, pide al Super Admin que te dé ese permiso en Equipo.'}
+        </Text>
+      )}
     </ScrollView>
   );
 }

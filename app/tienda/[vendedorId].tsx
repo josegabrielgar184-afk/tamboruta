@@ -7,6 +7,7 @@ import {
   Image,
   ActivityIndicator,
   Alert,
+  Platform,
 } from 'react-native';
 import {
   ArrowLeft,
@@ -41,6 +42,12 @@ import { SelloConfianza } from '@/components/SelloConfianza';
 import { guardarRutaRetorno } from '@/lib/navegacion';
 import { imagenLigera } from '@/lib/conexion';
 import { abrirWhatsApp, celularDePerfil, mensajeWhatsappTienda, registrarContacto, tiendaTieneWhatsappDirecto } from '@/lib/contacto';
+import { useWhatsappNegocio, whatsappNegocio } from '@/lib/contactoPrivado';
+
+function mostrarAviso(titulo: string, mensaje: string) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(`${titulo}: ${mensaje}`);
+  else Alert.alert(titulo, mensaje);
+}
 import { marcarPasoEmbudo } from '@/lib/embudo';
 
 interface Producto {
@@ -87,6 +94,11 @@ export default function StoreProfileScreen() {
 
   const [productos, setProductos] = useState<Producto[]>([]);
   const [info, setInfo] = useState<InfoTienda | null>(null);
+  // 🔒 WhatsApp de negocio (privado): se precarga solo si la tienda tiene el beneficio activo
+  const numeroNegocio = useWhatsappNegocio(
+    typeof vendedorId === 'string' ? vendedorId : null,
+    Boolean(info && tiendaTieneWhatsappDirecto(info))
+  );
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -310,9 +322,13 @@ export default function StoreProfileScreen() {
             {/* 💬 WhatsApp directo: solo tiendas verificadas con plan Plata u Oro vigente */}
             {uid !== vendedorId && info && tiendaTieneWhatsappDirecto(info) && (
               <Pressable
-                onPress={() => {
-                  const numero = celularDePerfil(info);
-                  if (!numero || !vendedorId) return;
+                onPress={async () => {
+                  if (!vendedorId) return;
+                  const numero = numeroNegocio || celularDePerfil(info) || (await whatsappNegocio(vendedorId));
+                  if (!numero) {
+                    mostrarAviso('WhatsApp no disponible', 'Esta tienda aún no activó su WhatsApp. Usa el chat de TamboRuta.');
+                    return;
+                  }
                   registrarContacto('whatsapp_tienda', vendedorId);
                   abrirWhatsApp(numero, mensajeWhatsappTienda(info.nombreTienda || info.nombre || 'tienda'));
                 }}

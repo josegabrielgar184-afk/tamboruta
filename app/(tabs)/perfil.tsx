@@ -77,6 +77,7 @@ import { SelloConfianza } from "@/components/SelloConfianza";
 import { BotonComoNoCaer } from "@/components/TarjetaSeguridad";
 import AjusteModoLiviano from "@/components/AjusteModoLiviano";
 import FilaServiciosPueblo from "@/components/ServiciosPueblo";
+import MiCelularPrivado from "@/components/MiCelularPrivado";
 interface ChoferAliadoPerfil {
   id: string;
   nombre: string;
@@ -1008,6 +1009,12 @@ export default function PerfilScreen() {
         <View style={{ marginBottom: 12 }}>
           <BotonComoNoCaer />
         </View>
+
+        {uid ? (
+          <View style={{ marginBottom: 12 }}>
+            <MiCelularPrivado uid={uid} rol={perfil?.rol} />
+          </View>
+        ) : null}
 
         <View style={{ marginBottom: 12 }}>
           <FilaServiciosPueblo />
