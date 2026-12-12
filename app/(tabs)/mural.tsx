@@ -213,7 +213,9 @@ export default function MuralScreen() {
   const router = useRouter();
 
   // 🔥 Al Día
-  const params = useLocalSearchParams<{ seccion?: string; t?: string }>();
+  const params = useLocalSearchParams<{ seccion?: string; t?: string; tema?: string }>();
+  // Tema tocado en la portada ("🔥 Hoy: …"): se muestra primero en Al Día
+  const [temaDestacadoId, setTemaDestacadoId] = useState<string | null>(null);
   const [temaNuevo, setTemaNuevo] = useState<TemaAlDia>('novedad');
   const [porRevisar, setPorRevisar] = useState<PublicacionMural[]>([]);
   const [misTemasAlDia, setMisTemasAlDia] = useState<PublicacionMural[]>([]);
@@ -252,7 +254,8 @@ export default function MuralScreen() {
     if (sec === 'aldia' || sec === 'chambas' || sec === 'perdidos' || sec === 'avisos') {
       setVista(sec as CategoriaMural);
     }
-  }, [params.seccion, params.t]);
+    setTemaDestacadoId(params.tema ? String(params.tema) : null);
+  }, [params.seccion, params.t, params.tema]);
 
   useEffect(() => {
     leerMisReacciones().then(setMisReacciones);
@@ -364,12 +367,17 @@ export default function MuralScreen() {
   }, [pubComentarios]);
 
   const filtradasPorSeccion = todasPublicaciones.filter((p) => p.categoria === vista);
-  const publicacionesFiltradas =
+  const ordenadas =
     vista === CATEGORIA_AL_DIA
       ? ordenAlDia === 'populares'
         ? ordenarPorMovimiento(filtradasPorSeccion)
         : ordenarAlDia(filtradasPorSeccion)
       : filtradasPorSeccion;
+  const destacada =
+    vista === CATEGORIA_AL_DIA && temaDestacadoId ? ordenadas.find((p) => p.id === temaDestacadoId) : null;
+  const publicacionesFiltradas = destacada
+    ? [destacada, ...ordenadas.filter((p) => p.id !== destacada.id)]
+    : ordenadas;
   // El límite de "1 aviso activo" no incluye Al Día (esos pasan por revisión)
   const miPublicacionActiva = todasPublicaciones.find(
     (p) =>
@@ -717,6 +725,21 @@ export default function MuralScreen() {
               <Text style={[styles.tabChipText, vista === t.id && { color: '#fff' }]}>{t.label}</Text>
             </Pressable>
           ))}
+          {/* Orden de Al Día en la misma fila (no ocupa una fila extra sobre el feed) */}
+          {enAlDia && publicacionesFiltradas.length > 1 && (
+            <Pressable
+              onPress={() => {
+                setTemaDestacadoId(null);
+                setOrdenAlDia(ordenAlDia === 'recientes' ? 'populares' : 'recientes');
+              }}
+              style={[styles.tabChip, { borderStyle: 'dashed' }]}
+              accessibilityLabel="Cambiar orden"
+            >
+              <Text style={styles.tabChipText}>
+                ↕ {ordenAlDia === 'recientes' ? 'Recientes' : 'Lo más visto'}
+              </Text>
+            </Pressable>
+          )}
         </ScrollView>
       </View>
 
@@ -727,38 +750,7 @@ export default function MuralScreen() {
         ListHeaderComponent={
           enAlDia ? (
             <View>
-              {/* Las reglas se ven en el formulario al publicar (y aquí solo si no hay temas) */}
-              {publicacionesFiltradas.length === 0 && !loading && (
-                <View style={styles.reglasAlDia}>
-                  <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
-                  <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
-                  <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
-                </View>
-              )}
-
-              {publicacionesFiltradas.length > 1 && (
-              <View style={styles.filaOrden}>
-                {(
-                  [
-                    { id: 'recientes', label: '🆕 Recientes' },
-                    { id: 'populares', label: '🔥 Lo más visto' },
-                  ] as const
-                ).map((o) => (
-                  <Pressable
-                    key={o.id}
-                    onPress={() => setOrdenAlDia(o.id)}
-                    style={[styles.chipOrden, ordenAlDia === o.id && styles.chipOrdenActivo]}
-                  >
-                    <Text
-                      style={[styles.chipOrdenTxt, ordenAlDia === o.id && { color: '#fff' }]}
-                    >
-                      {o.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-              )}
-
+              {/* Reglas: solo en el formulario al publicar o comentar. Orden: chip en la fila de secciones */}
               {/* Staff: cola de revisión */}
               {esModerador && porRevisar.length > 0 && (
                 <View style={styles.cajaRevision}>

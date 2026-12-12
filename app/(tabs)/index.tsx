@@ -1664,28 +1664,6 @@ export default function RutasScreen() {
       {/* 📲 Instalar como app (solo web; se oculta si ya está instalada o durante un viaje) */}
       <BannerInstalar oculto={Boolean(viajeActivo)} />
 
-      {!esChofer && (
-        <View
-          style={{
-            marginHorizontal: 20,
-            marginBottom: 8,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            backgroundColor: '#ecfdf5',
-            borderWidth: 1,
-            borderColor: '#a7f3d0',
-            borderRadius: 12,
-            paddingHorizontal: 12,
-            paddingVertical: 7,
-          }}
-        >
-          <Text style={{ fontSize: 12, fontWeight: '800', color: '#065f46' }}>
-            🛵 {disponibilidadCP3.estadoTexto}
-          </Text>
-        </View>
-      )}
-
       {avisoEnvioRuta && (
         <View
           style={{
@@ -1707,129 +1685,6 @@ export default function RutasScreen() {
         <Text style={styles.avisoLiviano}>
           🪶 Modo liviano: mapa oculto para ahorrar datos. Toca "Mapa" si lo necesitas.
         </Text>
-      )}
-
-      {/* 🔥 Al Día: tarjeta propia, separada de las tiendas verificadas */}
-      {!viajeActivo && (
-        <Pressable
-          onPress={() =>
-            router.push({
-              pathname: '/(tabs)/mural',
-              params: { seccion: 'aldia', t: String(Date.now()) },
-            } as any)
-          }
-          style={styles.alDiaCard}
-          accessibilityLabel="Ver lo que pasa hoy en CP3 y Tambo"
-        >
-          {temaDestacado?.fotoUrl ? (
-            <Image
-              source={{ uri: imagenLigera(temaDestacado.fotoUrl, 160) }}
-              style={styles.alDiaMiniatura}
-              resizeMode="cover"
-            />
-          ) : null}
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.alDiaTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
-            {temaDestacado ? (
-              <>
-                <Text style={styles.alDiaEtiqueta} numberOfLines={1}>
-                  {estaFijado(temaDestacado)
-                    ? '📌 TEMA DE LA SEMANA'
-                    : puntajeTema(temaDestacado) > 0
-                      ? `LO MÁS 🔥 DE HOY · ${infoTema(temaDestacado.tema).corto}`
-                      : `🆕 LO ÚLTIMO · ${infoTema(temaDestacado.tema).corto}`}
-                </Text>
-                <Text style={styles.alDiaTexto} numberOfLines={2}>
-                  {temaDestacado.descripcion}
-                </Text>
-                <Text style={styles.alDiaMovimiento} numberOfLines={1}>
-                  🔥 {totalReacciones(temaDestacado)} · 💬 {totalComentarios(temaDestacado)} ·{' '}
-                  {haceCuanto(temaDestacado.revisadoEn || temaDestacado.createdAt)}
-                  {temaDestacado.fotoUrl && temasNormales.length > 1 ? ` · ${temasNormales.length} temas ›` : ''}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.alDiaTexto} numberOfLines={2}>
-                Precios, cortes de luz o agua, rutas y novedades. ¡Cuenta tú lo que pasa!
-              </Text>
-            )}
-          </View>
-          {/* Con miniatura no cabe el contador: va en la línea de movimiento */}
-          {!temaDestacado?.fotoUrl && (
-            <View style={styles.alDiaContador}>
-              <Text style={styles.alDiaContadorNum}>
-                {temasNormales.length > 0 ? temasNormales.length : '+'}
-              </Text>
-              <Text style={styles.alDiaContadorTxt}>
-                {temasNormales.length === 1 ? 'tema' : temasNormales.length > 1 ? 'temas' : 'contar'}
-              </Text>
-            </View>
-          )}
-        </Pressable>
-      )}
-
-      {/* 📊 La pregunta de hoy: votar en 1 toque (resultados visibles para todos) */}
-      {!viajeActivo && preguntaHoy && (
-        <View style={{ marginHorizontal: 20, marginBottom: 12 }}>
-          <PreguntaDelDia
-            pub={preguntaHoy}
-            compacto
-            onVerMas={() => router.push(`/t/${preguntaHoy.id}` as any)}
-          />
-        </View>
-      )}
-
-      {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
-        <View style={{ marginBottom: 10 }}>
-          <Text style={styles.novedadesTitulo}>🛒 Novedades en tu zona</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}
-          >
-            {tarjetasProductos.map((p) => (
-              <Pressable
-                key={`p-${p.id}`}
-                onPress={() =>
-                  router.push(
-                    (p.tiendaUid ? `/tienda/${p.tiendaUid}` : '/(tabs)/tienda') as any
-                  )
-                }
-                style={[styles.novedadCard, p.flash && styles.novedadCardFlash]}
-              >
-                <Text style={styles.novedadEtiqueta}>{p.flash ? '⚡ OFERTA' : '🛒 NUEVO'}</Text>
-                <Text style={styles.novedadTitulo} numberOfLines={2}>
-                  {p.nombre}
-                </Text>
-                <Text style={styles.novedadPrecio}>{textoPrecio(p.precio)}</Text>
-                <Text style={styles.novedadSub} numberOfLines={1}>
-                  {p.tiendaNombre || 'Tienda local'}
-                </Text>
-              </Pressable>
-            ))}
-            {novedadesMural.map((a) => (
-              <Pressable
-                key={`m-${a.id}`}
-                onPress={() => router.push('/(tabs)/mural' as any)}
-                style={[styles.novedadCard, styles.novedadCardMural]}
-              >
-                <Text style={styles.novedadEtiqueta}>
-                  {a.categoria === 'chambas'
-                    ? '💼 CHAMBA'
-                    : a.categoria === 'perdidos'
-                      ? '🔍 PERDIDO'
-                      : '📢 AVISO'}
-                </Text>
-                <Text style={styles.novedadTitulo} numberOfLines={3}>
-                  {a.descripcion}
-                </Text>
-                <Text style={styles.novedadSub} numberOfLines={1}>
-                  {a.creadorNombre || 'Vecino'} · {tiempoRelativo(a.createdAt)}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
       )}
 
       {esChofer && (
@@ -2019,83 +1874,184 @@ export default function RutasScreen() {
         </View>
       )}
 
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingHorizontal: 20,
-          marginBottom: 8,
-          gap: 6,
-        }}
-      >
-        {/* Filtros: solo con cuenta (los invitados no ven pedidos). Ancho limitado: no se meten bajo "Mapa" */}
-        {Boolean(uid) ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flex: 1 }}
-          contentContainerStyle={{ paddingRight: 4 }}
-        >
-          <Pressable
-            onPress={() => setFiltroLista('todas')}
-            style={[styles.filterChip, filtroLista === 'todas' && styles.filterChipActivo]}
-          >
-            <Text style={[styles.filterText, filtroLista === 'todas' && styles.filterTextActivo]}>
-              Todas ({solicitudes.length})
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setFiltroLista('compartidos')}
-            style={[styles.filterChip, filtroLista === 'compartidos' && styles.filterChipActivo]}
-          >
-            <Text
-              style={[styles.filterText, filtroLista === 'compartidos' && styles.filterTextActivo]}
-            >
-              👥 Colectivo
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setFiltroLista('mandados')}
-            style={[styles.filterChip, filtroLista === 'mandados' && styles.filterChipActivo]}
-          >
-            <Text style={[styles.filterText, filtroLista === 'mandados' && styles.filterTextActivo]}>
-              📦 Encargos
-            </Text>
-          </Pressable>
-          {!esChofer && Boolean(uid) && (
-            <Pressable
-              onPress={() => setFiltroLista('mias')}
-              style={[styles.filterChip, filtroLista === 'mias' && styles.filterChipActivo]}
-            >
-              <Text style={[styles.filterText, filtroLista === 'mias' && styles.filterTextActivo]}>
-                Mis pedidos
-              </Text>
-            </Pressable>
-          )}
-        </ScrollView>
-        ) : (
-          <View style={{ flex: 1 }} />
-        )}
-
-        <Pressable
-          onPress={() => setMostrarMapaRadar(!mostrarMapaRadar)}
-          style={styles.toggleMapBtn}
-        >
-          {mostrarMapaRadar ? (
-            <EyeOff color="#374151" size={14} />
-          ) : (
-            <Eye color="#059669" size={14} />
-          )}
-          <Text style={{ fontSize: 11, fontWeight: '700', color: '#374151' }}>
-            {mostrarMapaRadar ? 'Ocultar' : 'Mapa'}
-          </Text>
-        </Pressable>
-      </View>
-
       <FlatList
         data={solicitudesFiltradas}
         keyExtractor={(item) => item.id}
+        ListHeaderComponent={
+          // Se desplaza con la lista: lo de arriba (mapa + Pedir mototaxi) queda siempre a la vista
+          <View style={{ marginHorizontal: -20 }}>
+            {/* 🔥 Franja de 1 línea: el tema de hoy (abre el tema en el Mural) */}
+            {!viajeActivo && (
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/(tabs)/mural',
+                    params: {
+                      seccion: 'aldia',
+                      ...(temaDestacado ? { tema: temaDestacado.id } : {}),
+                      t: String(Date.now()),
+                    },
+                  } as any)
+                }
+                style={styles.franjaAlDia}
+                accessibilityLabel="Ver lo que pasa hoy en CP3 y Tambo"
+              >
+                <Text style={styles.franjaEtiqueta}>🔥 Hoy</Text>
+                {temaDestacado?.fotoUrl ? (
+                  <Image
+                    source={{ uri: imagenLigera(temaDestacado.fotoUrl, 80) }}
+                    style={styles.franjaMiniatura}
+                    resizeMode="cover"
+                  />
+                ) : null}
+                <Text style={styles.franjaTexto} numberOfLines={1}>
+                  {temaDestacado ? temaDestacado.descripcion : '¿Qué pasa hoy en CP3 y Tambo?'}
+                </Text>
+                <Text style={styles.franjaMas}>
+                  {temasNormales.length > 1 ? `${temasNormales.length} ›` : '›'}
+                </Text>
+              </Pressable>
+            )}
+
+            {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
+              <View style={{ marginBottom: 10 }}>
+                <Text style={styles.novedadesTitulo}>🛒 Novedades en tu zona</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}
+                >
+                  {tarjetasProductos.map((p) => (
+                    <Pressable
+                      key={`p-${p.id}`}
+                      onPress={() =>
+                        router.push(
+                          (p.tiendaUid ? `/tienda/${p.tiendaUid}` : '/(tabs)/tienda') as any
+                        )
+                      }
+                      style={[styles.novedadCard, p.flash && styles.novedadCardFlash]}
+                    >
+                      <Text style={styles.novedadEtiqueta}>{p.flash ? '⚡ OFERTA' : '🛒 NUEVO'}</Text>
+                      <Text style={styles.novedadTitulo} numberOfLines={2}>
+                        {p.nombre}
+                      </Text>
+                      <Text style={styles.novedadPrecio}>{textoPrecio(p.precio)}</Text>
+                      <Text style={styles.novedadSub} numberOfLines={1}>
+                        {p.tiendaNombre || 'Tienda local'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  {novedadesMural.map((a) => (
+                    <Pressable
+                      key={`m-${a.id}`}
+                      onPress={() => router.push('/(tabs)/mural' as any)}
+                      style={[styles.novedadCard, styles.novedadCardMural]}
+                    >
+                      <Text style={styles.novedadEtiqueta}>
+                        {a.categoria === 'chambas'
+                          ? '💼 CHAMBA'
+                          : a.categoria === 'perdidos'
+                            ? '🔍 PERDIDO'
+                            : '📢 AVISO'}
+                      </Text>
+                      <Text style={styles.novedadTitulo} numberOfLines={3}>
+                        {a.descripcion}
+                      </Text>
+                      <Text style={styles.novedadSub} numberOfLines={1}>
+                        {a.creadorNombre || 'Vecino'} · {tiempoRelativo(a.createdAt)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            {/* 📊 La pregunta de hoy: votar en 1 toque (resultados visibles para todos) */}
+            {!viajeActivo && preguntaHoy && (
+              <View style={{ marginHorizontal: 20, marginBottom: 12 }}>
+                <PreguntaDelDia
+                  pub={preguntaHoy}
+                  compacto
+                  onVerMas={() => router.push(`/t/${preguntaHoy.id}` as any)}
+                />
+              </View>
+            )}
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 20,
+                marginBottom: 8,
+                gap: 6,
+              }}
+            >
+              {/* Filtros: solo con cuenta (los invitados no ven pedidos). Ancho limitado: no se meten bajo "Mapa" */}
+              {Boolean(uid) ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flex: 1 }}
+                contentContainerStyle={{ paddingRight: 4 }}
+              >
+                <Pressable
+                  onPress={() => setFiltroLista('todas')}
+                  style={[styles.filterChip, filtroLista === 'todas' && styles.filterChipActivo]}
+                >
+                  <Text style={[styles.filterText, filtroLista === 'todas' && styles.filterTextActivo]}>
+                    Todas ({solicitudes.length})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setFiltroLista('compartidos')}
+                  style={[styles.filterChip, filtroLista === 'compartidos' && styles.filterChipActivo]}
+                >
+                  <Text
+                    style={[styles.filterText, filtroLista === 'compartidos' && styles.filterTextActivo]}
+                  >
+                    👥 Colectivo
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setFiltroLista('mandados')}
+                  style={[styles.filterChip, filtroLista === 'mandados' && styles.filterChipActivo]}
+                >
+                  <Text style={[styles.filterText, filtroLista === 'mandados' && styles.filterTextActivo]}>
+                    📦 Encargos
+                  </Text>
+                </Pressable>
+                {!esChofer && Boolean(uid) && (
+                  <Pressable
+                    onPress={() => setFiltroLista('mias')}
+                    style={[styles.filterChip, filtroLista === 'mias' && styles.filterChipActivo]}
+                  >
+                    <Text style={[styles.filterText, filtroLista === 'mias' && styles.filterTextActivo]}>
+                      Mis pedidos
+                    </Text>
+                  </Pressable>
+                )}
+              </ScrollView>
+              ) : (
+                <View style={{ flex: 1 }} />
+              )}
+
+              <Pressable
+                onPress={() => setMostrarMapaRadar(!mostrarMapaRadar)}
+                style={styles.toggleMapBtn}
+              >
+                {mostrarMapaRadar ? (
+                  <EyeOff color="#374151" size={14} />
+                ) : (
+                  <Eye color="#059669" size={14} />
+                )}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#374151' }}>
+                  {mostrarMapaRadar ? 'Ocultar' : 'Mapa'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        }
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 130 }}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => {}} />}
         ListEmptyComponent={
@@ -3741,6 +3697,24 @@ const styles = StyleSheet.create({
     borderColor: '#a7f3d0',
   },
   consejoOfertasTxt: { fontSize: 12, color: '#065f46', fontWeight: '700', lineHeight: 17 },
+  franjaAlDia: {
+    marginHorizontal: 20,
+    marginBottom: 10,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#7c2d12',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: 1.5,
+    borderColor: '#fb923c',
+  },
+  franjaEtiqueta: { color: '#fdba74', fontSize: 12, fontWeight: '900' },
+  franjaMiniatura: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#9a3412' },
+  franjaTexto: { flex: 1, minWidth: 0, color: '#fff', fontSize: 13, fontWeight: '800' },
+  franjaMas: { color: '#fdba74', fontSize: 13, fontWeight: '900' },
   alDiaCard: {
     marginHorizontal: 20,
     marginBottom: 12,
