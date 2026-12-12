@@ -57,7 +57,7 @@ import {
   Phone,
   Send,
   RefreshCw,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -66,8 +66,9 @@ import type { Usuario } from '@/types';
 import { esRolAdmin } from '@/types';
 import { esCorreoSuperAdmin } from '@/lib/admin';
 import { obtenerResumenVisitas, type ResumenVisitas } from '@/lib/visitas';
-import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
+import { URL_INVITACION_TIKTOK, URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import { consultaAlDiaPorRevisar } from '@/lib/aldia';
+import { ORIGENES_EMBUDO, PASOS_EMBUDO, leerEmbudo, valorEmbudo, type DatosEmbudo } from '@/lib/embudo';
 import {
   DIAS_PRUEBA_GRATIS,
   ETIQUETA_PLAN,
@@ -207,6 +208,9 @@ export default function AdminDashboardScreen() {
   const [cargandoPulso, setCargandoPulso] = useState(false);
   // Visitantes únicos reales (1 celular = 1 visita al día, sin contar al staff)
   const [visitas, setVisitas] = useState<ResumenVisitas | null>(null);
+  // 🚪 Embudo: dónde se cae el vecino entre "llegó" y "hizo algo"
+  const [embudo, setEmbudo] = useState<{ hoy: DatosEmbudo; semana: DatosEmbudo } | null>(null);
+  const [verEmbudoSemana, setVerEmbudoSemana] = useState(false);
   const [filtroCuentas, setFiltroCuentas] = useState<FiltroCuentas>('todos');
   const [cuentaProcesando, setCuentaProcesando] = useState<string | null>(null);
 
@@ -580,6 +584,9 @@ export default function AdminDashboardScreen() {
       obtenerResumenVisitas().catch(() => null),
     ]);
     setVisitas(resumenVisitas);
+    leerEmbudo()
+      .then(setEmbudo)
+      .catch(() => setEmbudo(null));
     setPulsoHoy({ pedidos: pH, reservas: rH, avisos: aH });
     setPulsoSemana({ pedidos: pS, reservas: rS, avisos: aS });
     setCargandoPulso(false);
@@ -607,6 +614,25 @@ export default function AdminDashboardScreen() {
       mostrarAlerta('Enlace copiado', 'Pégalo en tus grupos de WhatsApp. Las visitas que lleguen por ahí se cuentan en el Pulso.');
     } catch {
       if (typeof window !== 'undefined') window.prompt('Copia este mensaje para WhatsApp:', mensaje);
+    }
+  };
+
+  // Enlace para la bio de TikTok (?ref=tt): ahí sí se puede tocar
+  const copiarEnlaceTiktok = async () => {
+    if (Platform.OS !== 'web') {
+      try {
+        await Share.share({ message: URL_INVITACION_TIKTOK });
+      } catch {}
+      return;
+    }
+    try {
+      await (navigator as any).clipboard.writeText(URL_INVITACION_TIKTOK);
+      mostrarAlerta(
+        'Enlace de TikTok copiado',
+        'Pégalo en el perfil (bio) de tu cuenta de TikTok. Las visitas que lleguen por ahí se cuentan en el Pulso.'
+      );
+    } catch {
+      if (typeof window !== 'undefined') window.prompt('Copia este enlace para TikTok:', URL_INVITACION_TIKTOK);
     }
   };
 
@@ -1354,8 +1380,17 @@ export default function AdminDashboardScreen() {
             <Text style={estilosPanel.pulsoSub}>
               hoy · {visitas?.semanaWhatsapp ?? '–'} en 7 días
             </Text>
+            <Text style={estilosPanel.pulsoSub}>
+              Hoy: 🎵 TikTok {visitas?.hoyTiktok ?? '–'} · 📘 Facebook {visitas?.hoyFacebook ?? '–'}
+            </Text>
             <Pressable onPress={compartirEnlaceWhatsApp} style={estilosPanel.pulsoBotonMini}>
               <Text style={estilosPanel.pulsoBotonMiniTxt}>🔗 Copiar enlace</Text>
+            </Pressable>
+            <Pressable
+              onPress={copiarEnlaceTiktok}
+              style={[estilosPanel.pulsoBotonMini, { backgroundColor: '#111827' }]}
+            >
+              <Text style={estilosPanel.pulsoBotonMiniTxt}>🎵 Enlace TikTok</Text>
             </Pressable>
           </View>
           <View style={estilosPanel.pulsoCard}>
@@ -1395,6 +1430,79 @@ export default function AdminDashboardScreen() {
             )}
           </Pressable>
         </ScrollView>
+
+        {/* 🚪 Embudo de conversión por origen (1 vez por celular y por día, sin staff) */}
+        {embudo && (
+          <View style={estilosPanel.embudoCaja}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+              <Text style={[estilosPanel.pulsoTitulo, { flex: 1 }]}>
+                🚪 Embudo {verEmbudoSemana ? 'de los últimos 7 días' : 'de hoy'}
+              </Text>
+              <Pressable onPress={() => setVerEmbudoSemana((v) => !v)} hitSlop={8}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#059669' }}>
+                  {verEmbudoSemana ? 'Ver hoy' : 'Ver 7 días'}
+                </Text>
+              </Pressable>
+            </View>
+            {(() => {
+              const datos = verEmbudoSemana ? embudo.semana : embudo.hoy;
+              const columnas: { id: 'todos' | 'wa' | 'fb' | 'tt'; etiqueta: string }[] = [
+                { id: 'todos', etiqueta: 'Todos' },
+                ...ORIGENES_EMBUDO.filter((o) => ['wa', 'fb', 'tt'].includes(o.id)).map((o) => ({
+                  id: o.id as 'wa' | 'fb' | 'tt',
+                  etiqueta: o.id === 'wa' ? 'WhatsApp' : o.id === 'fb' ? 'Facebook' : 'TikTok',
+                })),
+              ];
+              // "Llegaron" sale de las visitas únicas (solo hay desglose por red para hoy)
+              const llegaron = (col: string): number | null => {
+                if (!visitas) return null;
+                if (verEmbudoSemana) {
+                  if (col === 'todos') return visitas.semanaUnicos;
+                  if (col === 'wa') return visitas.semanaWhatsapp;
+                  return null;
+                }
+                if (col === 'todos') return visitas.hoyUnicos;
+                if (col === 'wa') return visitas.hoyWhatsapp;
+                if (col === 'fb') return visitas.hoyFacebook;
+                if (col === 'tt') return visitas.hoyTiktok;
+                return null;
+              };
+              return (
+                <View>
+                  <View style={estilosPanel.embudoFila}>
+                    <Text style={[estilosPanel.embudoPaso, { fontWeight: '900' }]}>Paso</Text>
+                    {columnas.map((c) => (
+                      <Text key={c.id} style={[estilosPanel.embudoNum, { fontWeight: '900', fontSize: 11 }]}>
+                        {c.etiqueta}
+                      </Text>
+                    ))}
+                  </View>
+                  {PASOS_EMBUDO.map((paso) => (
+                    <View key={paso.id} style={estilosPanel.embudoFila}>
+                      <Text style={estilosPanel.embudoPaso}>{paso.etiqueta}</Text>
+                      {columnas.map((c) => {
+                        const v =
+                          paso.id === 'llegaron'
+                            ? llegaron(c.id)
+                            : valorEmbudo(datos, c.id, paso.id);
+                        return (
+                          <Text key={c.id} style={estilosPanel.embudoNum}>
+                            {v === null ? '–' : v}
+                          </Text>
+                        );
+                      })}
+                    </View>
+                  ))}
+                  <Text style={estilosPanel.pulsoSub}>
+                    Si "Les pedimos cuenta" es alto y "Crearon cuenta" bajo, el registro los está espantando.
+                    {'\n'}Dentro de Facebook/WhatsApp/TikTok hoy:{' '}
+                    {valorEmbudo(embudo.hoy, 'todos', 'navegador_interno')} llegaron a la pantalla de cuenta.
+                  </Text>
+                </View>
+              );
+            })()}
+          </View>
+        )}
 
         {/* Pestañas en cuadrícula: todas visibles en un celular angosto, sin deslizar */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -3391,6 +3499,23 @@ const estilosPanel = StyleSheet.create({
   pulsoTitulo: { fontSize: 12, fontWeight: '800', color: '#374151' },
   pulsoNumero: { fontSize: 24, fontWeight: '900', color: '#111827', marginTop: 2 },
   pulsoSub: { fontSize: 11, color: '#6b7280', fontWeight: '600' },
+  embudoCaja: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+  },
+  embudoFila: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f3f4f6',
+  },
+  embudoPaso: { flex: 1.6, fontSize: 12, color: '#374151', fontWeight: '700' },
+  embudoNum: { flex: 1, fontSize: 13, color: '#111827', fontWeight: '800', textAlign: 'center' },
   miniBarras: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 24, marginTop: 6 },
   miniBarra: { width: 8, borderRadius: 2, backgroundColor: '#3b82f6' },
   pulsoBotonMini: {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { MessageCircle } from 'lucide-react-native';
+import { MessageCircle } from '@/components/iconos';
 import { db, auth } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
 

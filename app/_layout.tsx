@@ -101,8 +101,9 @@ export default function RootLayout() {
     if (!listoParaEntrar) return;
     const rootSegment = segments[0];
     const enAuth = rootSegment === '(auth)';
+    // Públicas: Rutas, Tienda, tiendas compartidas y avisos compartidos (/t/<id>)
     const esRutaPublica =
-      !rootSegment || rootSegment === '(tabs)' || rootSegment === 'tienda';
+      !rootSegment || rootSegment === '(tabs)' || rootSegment === 'tienda' || rootSegment === 't';
 
     if (!user && !enAuth && !esRutaPublica) {
       router.replace('/(auth)/login');
@@ -130,6 +131,7 @@ export default function RootLayout() {
         <Stack.Screen name="chat/mural/[id]" />
         <Stack.Screen name="chat/tienda/[id]" />
         <Stack.Screen name="tienda/[vendedorId]" />
+        <Stack.Screen name="t/[id]" />
         <Stack.Screen name="(vendedor)" />
         <Stack.Screen name="(admin)" />
         <Stack.Screen name="+not-found" />

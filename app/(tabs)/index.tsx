@@ -56,12 +56,22 @@ import {
   Send,
   PlayCircle,
   BarChart3,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { db, auth } from '@/lib/firebase';
 import { obtenerDisponibilidadParadero } from '@/lib/metricas';
 import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/components/MapaZona';
 import BannerInstalar from '@/components/BannerInstalar';
-import { CATEGORIA_AL_DIA, estaFijado, infoTema, ordenarAlDia } from '@/lib/aldia';
+import { marcarPasoEmbudo } from '@/lib/embudo';
+import {
+  CATEGORIA_AL_DIA,
+  estaFijado,
+  haceCuanto,
+  infoTema,
+  ordenarPorMovimiento,
+  puntajeTema,
+  totalComentarios,
+  totalReacciones,
+} from '@/lib/aldia';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
@@ -500,7 +510,8 @@ export default function RutasScreen() {
           .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
         // Al Día va en su propia tarjeta: nunca mezclado con productos ni tiendas
         setNovedadesMural(avisos.filter((a) => a.categoria !== CATEGORIA_AL_DIA).slice(0, 4));
-        setTemasAlDia(ordenarAlDia(avisos.filter((a) => a.categoria === CATEGORIA_AL_DIA)));
+        // Fijado primero; luego "Lo más 🔥 de hoy" (reacciones + comentarios reales)
+        setTemasAlDia(ordenarPorMovimiento(avisos.filter((a) => a.categoria === CATEGORIA_AL_DIA)));
       } catch {}
     };
     cargarNovedades();
@@ -1194,6 +1205,7 @@ export default function RutasScreen() {
         'Entra con tu cuenta',
         'Guardamos tu viaje. Entra o crea tu cuenta y vuelve a tocar "Pedir mototaxi" para enviarlo.'
       );
+      marcarPasoEmbudo('muro');
       router.push('/(auth)/login' as any);
       return;
     }
@@ -1261,6 +1273,7 @@ export default function RutasScreen() {
         })
       ).catch(() => {});
 
+      marcarPasoEmbudo('accion');
       addDoc(collection(db, 'solicitudes'), {
         clienteUid: uid,
         clienteNombre: perfil?.nombre || storeUser?.nombre || 'Pasajero',
@@ -1659,10 +1672,22 @@ export default function RutasScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.alDiaTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
             {temasAlDia.length > 0 ? (
-              <Text style={styles.alDiaTexto} numberOfLines={2}>
-                {estaFijado(temasAlDia[0]) ? '📌 ' : `${infoTema(temasAlDia[0].tema).corto} · `}
-                {temasAlDia[0].descripcion}
-              </Text>
+              <>
+                <Text style={styles.alDiaEtiqueta}>
+                  {estaFijado(temasAlDia[0])
+                    ? '📌 TEMA DE LA SEMANA'
+                    : puntajeTema(temasAlDia[0]) > 0
+                      ? `LO MÁS 🔥 DE HOY · ${infoTema(temasAlDia[0].tema).corto}`
+                      : `🆕 LO ÚLTIMO · ${infoTema(temasAlDia[0].tema).corto}`}
+                </Text>
+                <Text style={styles.alDiaTexto} numberOfLines={2}>
+                  {temasAlDia[0].descripcion}
+                </Text>
+                <Text style={styles.alDiaMovimiento}>
+                  🔥 {totalReacciones(temasAlDia[0])} · 💬 {totalComentarios(temasAlDia[0])} ·{' '}
+                  {haceCuanto(temasAlDia[0].revisadoEn || temasAlDia[0].createdAt)}
+                </Text>
+              </>
             ) : (
               <Text style={styles.alDiaTexto} numberOfLines={2}>
                 Precios, cortes de luz o agua, rutas y novedades. ¡Cuenta tú lo que pasa!
@@ -2984,7 +3009,7 @@ export default function RutasScreen() {
             <View style={styles.guiaCardItem}>
               <Text style={styles.guiaCardTitle}>🏪 Tienda y Ofertas Flash</Text>
               <Text style={styles.guiaCardDesc}>
-                Revisa bodegas, pollerías y ferreterías abiertas y haz pedidos seguros con tu DNI.
+                Revisa bodegas, pollerías y ferreterías abiertas y pide en pocos toques.
               </Text>
             </View>
 
@@ -3555,6 +3580,8 @@ const styles = StyleSheet.create({
   },
   alDiaTitulo: { color: '#fff', fontSize: 15, fontWeight: '900' },
   alDiaTexto: { color: '#fed7aa', fontSize: 12, fontWeight: '700', marginTop: 2, lineHeight: 16 },
+  alDiaEtiqueta: { color: '#fdba74', fontSize: 10, fontWeight: '900', marginTop: 3, letterSpacing: 0.3 },
+  alDiaMovimiento: { color: '#ffffff', fontSize: 11, fontWeight: '800', marginTop: 3 },
   alDiaContador: {
     backgroundColor: '#ea580c',
     borderRadius: 12,

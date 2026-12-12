@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   increment,
@@ -11,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { marcarPasoEmbudo } from '@/lib/embudo';
 
 /**
  * 🔥 Al Día — lo que pasa en CP3 y Tambogrande.
@@ -146,6 +148,7 @@ export async function reaccionarAlDia(
   }
 
   await lote.commit();
+  marcarPasoEmbudo('accion');
   await guardarMiReaccion(pubId, quedo);
   return quedo;
 }
@@ -240,4 +243,83 @@ export async function quitarTemaDeLaSemana(pubId: string) {
     fijadoHasta: null,
     expiraEn: Date.now() + 24 * HORA_MS,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Comentarios con contador real (💬 N) — sirve para Al Día y todo el Mural
+// ---------------------------------------------------------------------------
+/**
+ * Agrega un comentario y sube el contador del aviso en el mismo lote.
+ * Las reglas exigen ambas cosas juntas: así el 💬 de la portada siempre es real.
+ */
+export async function agregarComentarioMural(
+  pubId: string,
+  datos: { autorUid: string; autorNombre: string; texto: string }
+) {
+  const refComentario = doc(collection(db, 'mural', pubId, 'comentarios'));
+  const lote = writeBatch(db);
+  lote.set(refComentario, { ...datos, createdAt: serverTimestamp() });
+  lote.update(doc(db, 'mural', pubId), {
+    totalComentarios: increment(1),
+    ultimoCambioComentarioId: refComentario.id,
+  });
+  await lote.commit();
+  marcarPasoEmbudo('accion');
+}
+
+/** Borra un comentario y baja el contador (si el aviso ya cerró, borra sin tocar el contador). */
+export async function borrarComentarioMural(pubId: string, comentarioId: string) {
+  const lote = writeBatch(db);
+  lote.delete(doc(db, 'mural', pubId, 'comentarios', comentarioId));
+  lote.update(doc(db, 'mural', pubId), {
+    totalComentarios: increment(-1),
+    ultimoCambioComentarioId: comentarioId,
+  });
+  try {
+    await lote.commit();
+  } catch {
+    await deleteDoc(doc(db, 'mural', pubId, 'comentarios', comentarioId));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// "Lo más 🔥 de hoy"
+// ---------------------------------------------------------------------------
+export function totalReacciones(pub: any): number {
+  const r = pub?.reacciones || {};
+  return REACCIONES.reduce((t, x) => t + Math.max(0, Number(r[x.id] || 0)), 0);
+}
+
+export function totalComentarios(pub: any): number {
+  return Math.max(0, Number(pub?.totalComentarios || 0));
+}
+
+/** Movimiento real de un tema: reacciones + comentarios (un comentario vale doble). */
+export function puntajeTema(pub: any): number {
+  return totalReacciones(pub) + totalComentarios(pub) * 2;
+}
+
+/** Fijado primero; luego el de más movimiento; a igual movimiento, el más reciente. */
+export function ordenarPorMovimiento<T extends { createdAt?: any }>(lista: T[]): T[] {
+  return [...lista].sort((a: any, b: any) => {
+    const fa = estaFijado(a) ? 1 : 0;
+    const fb = estaFijado(b) ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    const pa = puntajeTema(a);
+    const pb = puntajeTema(b);
+    if (pa !== pb) return pb - pa;
+    return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+  });
+}
+
+/** "ahora", "hace 12 min", "hace 3 h", "hace 2 d" */
+export function haceCuanto(createdAt: any): string {
+  const ms = createdAt?.seconds ? createdAt.seconds * 1000 : 0;
+  if (!ms) return 'ahora';
+  const minutos = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (minutos < 1) return 'ahora';
+  if (minutos < 60) return `hace ${minutos} min`;
+  const horas = Math.round(minutos / 60);
+  if (horas < 24) return `hace ${horas} h`;
+  return `hace ${Math.round(horas / 24)} d`;
 }

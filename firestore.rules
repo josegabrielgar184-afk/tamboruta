@@ -490,9 +490,25 @@ service cloud.firestore {
       return ['precios', 'servicios', 'ruta', 'pregunta', 'novedad'];
     }
 
-    // Campos que solo pone el staff (revisión, fijado, motivo) o las reacciones
+    // Campos que solo pone el staff (revisión, fijado, motivo) o los contadores 🔥 💬
     function camposModeracionMural() {
-      return ['reacciones', 'fijado', 'fijadoHasta', 'revisadoPor', 'revisadoEn', 'motivoRechazo'];
+      return ['reacciones', 'fijado', 'fijadoHasta', 'revisadoPor', 'revisadoEn', 'motivoRechazo',
+              'totalComentarios', 'ultimoCambioComentarioId'];
+    }
+
+    // 💬 El contador de comentarios solo sube si en ESE lote nace el comentario indicado,
+    // y solo baja si en ese lote se borra (lib/aldia.ts → agregar/borrarComentarioMural).
+    function cambioDeComentarioValido(pubId) {
+      let comId = request.resource.data.get('ultimoCambioComentarioId', '');
+      let refCom = /databases/$(database)/documents/mural/$(pubId)/comentarios/$(comId);
+      let antes = resource.data.get('totalComentarios', 0);
+      let despues = request.resource.data.get('totalComentarios', 0);
+      return comId is string
+        && comId.size() > 0
+        && (
+          (despues == antes + 1 && !exists(refCom) && existsAfter(refCom))
+          || (despues == antes - 1 && exists(refCom) && !existsAfter(refCom))
+        );
     }
 
     function reaccionesValidas() {
@@ -581,6 +597,14 @@ service cloud.firestore {
           && resource.data.get('estado', '') == 'abierta'
           && clavesCambiadas().hasOnly(['reacciones'])
           && cambioDeReaccionValido(pubId)
+        )
+        // Cualquier vecino con cuenta: contador 💬 al comentar o borrar un comentario
+        || (
+          signedIn()
+          && resource.data.get('tipo', '') == 'comunidad'
+          && resource.data.get('estado', '') == 'abierta'
+          && clavesCambiadas().hasOnly(['totalComentarios', 'ultimoCambioComentarioId'])
+          && cambioDeComentarioValido(pubId)
         );
 
       allow delete: if staffPuede('moderarMural') || (
@@ -600,7 +624,10 @@ service cloud.firestore {
           && request.resource.data.texto.size() > 0
           && request.resource.data.texto.size() <= 500
           && exists(/databases/$(database)/documents/mural/$(pubId))
-          && get(/databases/$(database)/documents/mural/$(pubId)).data.get('estado', 'abierta') == 'abierta';
+          && get(/databases/$(database)/documents/mural/$(pubId)).data.get('estado', 'abierta') == 'abierta'
+          // El contador 💬 del aviso sube en el mismo lote
+          && getAfter(/databases/$(database)/documents/mural/$(pubId)).data.get('totalComentarios', 0)
+             == get(/databases/$(database)/documents/mural/$(pubId)).data.get('totalComentarios', 0) + 1;
 
         allow update: if false;
 
@@ -793,7 +820,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(
              ['fecha', 'origen', 'registrado', 'plataforma', 'instalada', 'creadoEn'])
         && request.resource.data.fecha == fecha
-        && request.resource.data.origen in ['wa', 'fb', 'app', 'directo']
+        && request.resource.data.origen in ['wa', 'fb', 'tt', 'app', 'directo']
         && request.resource.data.registrado is bool
         && request.resource.data.plataforma in ['web', 'android', 'ios']
         && request.resource.data.instalada is bool

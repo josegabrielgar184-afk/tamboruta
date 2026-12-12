@@ -41,7 +41,7 @@ import {
   Play,
   Pause,
   Trash2,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { db } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';

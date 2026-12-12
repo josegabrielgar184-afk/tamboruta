@@ -45,7 +45,7 @@ import {
   Volume2,
   Mic,
   Star,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { db } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
 import type { Usuario, Coordenada, ChatData, Mensaje } from '@/types';

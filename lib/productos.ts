@@ -160,6 +160,9 @@ export const URL_WEB_PUBLICA = 'https://tamboruta.vercel.app';
  */
 export const URL_INVITACION_WHATSAPP = `${URL_WEB_PUBLICA}/?ref=wa`;
 
+/** Enlace para el perfil (bio) de TikTok: en TikTok solo ese enlace se puede tocar. */
+export const URL_INVITACION_TIKTOK = `${URL_WEB_PUBLICA}/?ref=tt`;
+
 export function urlTiendaPublica(vendedorId: string, ref?: 'wa'): string {
   const base =
     Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin

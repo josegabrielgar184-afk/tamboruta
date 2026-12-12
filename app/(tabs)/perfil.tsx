@@ -54,7 +54,7 @@ import {
   RefreshCw,
   X,
   BarChart3,
-} from "lucide-react-native";
+} from '@/components/iconos';
 import { useRouter } from "expo-router";
 import { auth, db } from "@/lib/firebase";
 import { subirImagenStorage } from "@/lib/storage";

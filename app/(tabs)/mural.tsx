@@ -39,7 +39,7 @@ import {
   Send,
   Trash2,
   Users,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { auth, db } from '@/lib/firebase';
@@ -48,6 +48,9 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { esCorreoSuperAdmin, esUsuarioStaff } from '@/lib/admin';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import { contieneTextoProhibido } from '@/lib/textoMural';
+import { compartirPublicacion } from '@/lib/compartir';
+import { marcarPasoEmbudo } from '@/lib/embudo';
 import {
   CATEGORIA_AL_DIA,
   REACCIONES,
@@ -56,8 +59,12 @@ import {
   aprobarTemaAlDia,
   consultaAlDiaPorRevisar,
   consultaMisTemasAlDia,
+  agregarComentarioMural,
+  borrarComentarioMural,
   estaFijado,
   fijarTemaDeLaSemana,
+  ordenarPorMovimiento,
+  totalComentarios as contarComentarios,
   infoTema,
   leerMisReacciones,
   ordenarAlDia,
@@ -156,6 +163,7 @@ interface PublicacionMural {
   fijado?: boolean;
   fijadoHasta?: number | null;
   motivoRechazo?: string;
+  totalComentarios?: number;
 }
 
 interface ComentarioMural {
@@ -164,74 +172,6 @@ interface ComentarioMural {
   autorNombre: string;
   texto: string;
   createdAt: any;
-}
-
-/** Minúsculas y sin tildes, para comparar palabras sin importar acentos. */
-function normalizarParaFiltro(texto: string): string {
-  return texto
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase();
-}
-
-/** true solo si la palabra o frase aparece COMPLETA (no dentro de otra: "solicita" ≠ "cita"). */
-function contienePalabraCompleta(textoNormalizado: string, palabra: string): boolean {
-  const escapada = palabra.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  return new RegExp(`(^|[^a-z0-9])${escapada}($|[^a-z0-9])`).test(textoNormalizado);
-}
-
-// Palabras y frases completas (sin tildes). Se evitaron palabras sueltas que bloquean
-// avisos normales: "cita" (solicita), "sex" (sexto), "mi cuarto" (alquilo mi cuarto), "soltera".
-const PALABRAS_CENSURADAS = [
-  'busco pareja',
-  'busco novia',
-  'busco novio',
-  'chica linda',
-  'chico lindo',
-  'ven a mi cuarto',
-  'ven a mi cama',
-  'sexo',
-  'sex',
-  'puta',
-  'puto',
-  'mierda',
-  'carajo',
-  'imbecil',
-  'idiota',
-];
-
-function contieneTextoProhibido(texto: string): { valido: boolean; razon: string } {
-  const t = normalizarParaFiltro(texto);
-
-  // Sin celulares en avisos ni comentarios: los vecinos coordinan dentro de TamboRuta
-  const soloDigitos = t.replace(/[\s.\-()]/g, '');
-  if (/(?:\+?51)?9\d{8}/.test(soloDigitos)) {
-    return {
-      valido: false,
-      razon:
-        'Por seguridad no se permiten números de celular. Coordina aquí mismo en los comentarios del aviso.',
-    };
-  }
-
-  const linkRegex = /(https?:\/\/|www\.|wa\.me|instagram\.com|facebook\.com|tiktok\.com|@[a-z0-9_.]{3,})/;
-  if (linkRegex.test(t)) {
-    return {
-      valido: false,
-      razon: 'No se permiten enlaces ni usuarios de redes sociales. Todo se coordina aquí adentro.',
-    };
-  }
-
-  for (const palabra of PALABRAS_CENSURADAS) {
-    if (contienePalabraCompleta(t, palabra)) {
-      return {
-        valido: false,
-        razon:
-          'El Mural es un espacio respetuoso para la comunidad de Tambogrande y CP3. No se permiten coqueteos ni insultos.',
-      };
-    }
-  }
-
-  return { valido: true, razon: '' };
 }
 
 export default function MuralScreen() {
@@ -278,10 +218,12 @@ export default function MuralScreen() {
   const [rechazandoId, setRechazandoId] = useState<string | null>(null);
   const [moderandoId, setModerandoId] = useState<string | null>(null);
   const reaccionandoRef = useRef<string | null>(null);
+  const [ordenAlDia, setOrdenAlDia] = useState<'recientes' | 'populares'>('recientes');
 
   // Modo Mirón: leer es libre; publicar o comentar pide entrar con cuenta
   const pedirCuenta = (accion: string) => {
     mostrarAlerta('Entra con tu cuenta', `Para ${accion} necesitas entrar o crear tu cuenta.`);
+    marcarPasoEmbudo('muro');
     router.push('/(auth)/login' as any);
   };
 
@@ -420,7 +362,11 @@ export default function MuralScreen() {
 
   const filtradasPorSeccion = todasPublicaciones.filter((p) => p.categoria === vista);
   const publicacionesFiltradas =
-    vista === CATEGORIA_AL_DIA ? ordenarAlDia(filtradasPorSeccion) : filtradasPorSeccion;
+    vista === CATEGORIA_AL_DIA
+      ? ordenAlDia === 'populares'
+        ? ordenarPorMovimiento(filtradasPorSeccion)
+        : ordenarAlDia(filtradasPorSeccion)
+      : filtradasPorSeccion;
   // El límite de "1 aviso activo" no incluye Al Día (esos pasan por revisión)
   const miPublicacionActiva = todasPublicaciones.find(
     (p) =>
@@ -507,6 +453,7 @@ export default function MuralScreen() {
     setPublicando(true);
     try {
       const nombreCreador = perfil?.nombreTienda || perfil?.nombre || storeUser?.nombre || 'Vecino';
+      marcarPasoEmbudo('accion');
       const escritura = addDoc(collection(db, 'mural'), {
         tipo: 'comunidad',
         categoria: categoriaNueva,
@@ -604,11 +551,11 @@ export default function MuralScreen() {
     try {
       const autorNombre = perfil?.nombreTienda || perfil?.nombre || storeUser?.nombre || 'Vecino';
       setNuevoComentario('');
-      await addDoc(collection(db, 'mural', pubComentarios.id, 'comentarios'), {
+      // Comentario + contador 💬 en el mismo lote (las reglas lo exigen)
+      await agregarComentarioMural(pubComentarios.id, {
         autorUid: uid,
         autorNombre,
         texto: textoLimpio,
-        createdAt: serverTimestamp(),
       });
       reproducir('exito');
     } catch {
@@ -621,7 +568,7 @@ export default function MuralScreen() {
   const eliminarComentario = async (comentarioId: string) => {
     if (!pubComentarios) return;
     try {
-      await deleteDoc(doc(db, 'mural', pubComentarios.id, 'comentarios', comentarioId));
+      await borrarComentarioMural(pubComentarios.id, comentarioId);
     } catch {
       mostrarAlerta('Error', 'No se pudo borrar el comentario.');
     }
@@ -653,6 +600,13 @@ export default function MuralScreen() {
     } finally {
       reaccionandoRef.current = null;
     }
+  };
+
+  // 💬 Compartir: solo avisos publicados (el feed solo trae 'abierta'; se vuelve a comprobar)
+  const compartir = async (item: PublicacionMural) => {
+    if (item.estado !== 'abierta') return;
+    const r = await compartirPublicacion(item);
+    if (r === 'error') mostrarAlerta('No se pudo compartir', 'Inténtalo otra vez.');
   };
 
   const aprobarTema = async (item: PublicacionMural) => {
@@ -850,6 +804,27 @@ export default function MuralScreen() {
                 <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
                 <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
                 <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
+              </View>
+
+              <View style={styles.filaOrden}>
+                {(
+                  [
+                    { id: 'recientes', label: '🆕 Recientes' },
+                    { id: 'populares', label: '🔥 Lo más visto' },
+                  ] as const
+                ).map((o) => (
+                  <Pressable
+                    key={o.id}
+                    onPress={() => setOrdenAlDia(o.id)}
+                    style={[styles.chipOrden, ordenAlDia === o.id && styles.chipOrdenActivo]}
+                  >
+                    <Text
+                      style={[styles.chipOrdenTxt, ordenAlDia === o.id && { color: '#fff' }]}
+                    >
+                      {o.label}
+                    </Text>
+                  </Pressable>
+                ))}
               </View>
 
               {/* Staff: cola de revisión */}
@@ -1122,11 +1097,12 @@ export default function MuralScreen() {
                 </View>
               )}
 
-              <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                 <Pressable
                   onPress={() => setPubComentarios(item)}
                   style={{
-                    flex: 1,
+                    flexGrow: 1,
+                    minWidth: 130,
                     backgroundColor: esMio ? '#f3f4f6' : '#059669',
                     paddingVertical: 12,
                     borderRadius: 12,
@@ -1146,15 +1122,28 @@ export default function MuralScreen() {
                       fontSize: 13,
                     }}
                   >
-                    Comentarios públicos
+                    {contarComentarios(item) > 0
+                      ? `Comentarios (${contarComentarios(item)})`
+                      : 'Comentar'}
                   </Text>
                 </Pressable>
+
+                {item.estado === 'abierta' && (
+                  <Pressable
+                    onPress={() => compartir(item)}
+                    style={styles.btnCompartir}
+                    accessibilityLabel="Compartir por WhatsApp"
+                  >
+                    <Text style={styles.btnCompartirTxt}>💬 Compartir</Text>
+                  </Pressable>
+                )}
 
                 {esMio && (
                   <Pressable
                     onPress={() => eliminarPublicacion(item.id, false)}
                     style={{
-                      flex: 1,
+                      flexGrow: 1,
+                      minWidth: 130,
                       backgroundColor: '#d1fae5',
                       paddingVertical: 12,
                       borderRadius: 12,
@@ -1658,6 +1647,27 @@ const styles = StyleSheet.create({
     borderColor: '#fde68a',
   },
   tabChipAlDia: { backgroundColor: '#fff7ed', borderColor: '#fdba74' },
+  btnCompartir: {
+    backgroundColor: '#16a34a',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  btnCompartirTxt: { color: '#fff', fontWeight: '900', fontSize: 13 },
+  filaOrden: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  chipOrden: {
+    paddingHorizontal: 12,
+    minHeight: 36,
+    justifyContent: 'center',
+    borderRadius: 18,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+  },
+  chipOrdenActivo: { backgroundColor: '#ea580c', borderColor: '#ea580c' },
+  chipOrdenTxt: { fontSize: 13, fontWeight: '800', color: '#9a3412' },
   tabChipAlDiaActivo: { backgroundColor: '#ea580c', borderColor: '#ea580c' },
   badgeRevision: {
     backgroundColor: '#dc2626',

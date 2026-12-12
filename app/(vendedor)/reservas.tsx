@@ -41,7 +41,7 @@ import {
   Upload,
   ShieldCheck,
   MapPin,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import * as ImagePicker from 'expo-image-picker';
 import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';

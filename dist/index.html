@@ -65,7 +65,28 @@
 
   <body>
     <noscript> Activa JavaScript para usar TamboRuta. </noscript>
-    <div id="root"></div>
-  <script src="/_expo/static/js/web/__expo-metro-runtime-97703ae02682710149335928b974f18d.js" defer></script><script src="/_expo/static/js/web/__common-c16b8eb9e6b0fdcee435bc3c62d5ec2b.js" defer></script><script src="/_expo/static/js/web/entry-92aa8aa2e523cbe1097665881bb0fc35.js" defer></script>
+    <div id="root">
+      <!-- Pantalla de carga liviana (sin imágenes): se ve mientras baja la app en señal lenta.
+           React la reemplaza apenas arranca. -->
+      <div id="tr-cargando" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#f9fafb;">
+        <div style="width:64px;height:64px;border-radius:18px;background:#059669;display:flex;align-items:center;justify-content:center;font-size:34px;">🛵</div>
+        <div style="margin-top:14px;font-size:24px;font-weight:800;color:#111827;">TamboRuta</div>
+        <div style="margin-top:6px;font-size:14px;color:#6b7280;">Mototaxis, tiendas y novedades del pueblo</div>
+        <div class="tr-barra"><div></div></div>
+        <div id="tr-cargando-lento" style="margin-top:12px;font-size:13px;color:#9ca3af;visibility:hidden;">Tu señal está lenta, ya casi carga…</div>
+      </div>
+    </div>
+    <style>
+      .tr-barra { margin-top: 22px; width: 160px; height: 5px; border-radius: 4px; background: #d1fae5; overflow: hidden; }
+      .tr-barra > div { width: 40%; height: 100%; background: #059669; border-radius: 4px; animation: tr-ir 1.2s ease-in-out infinite; }
+      @keyframes tr-ir { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+    </style>
+    <script>
+      setTimeout(function () {
+        var el = document.getElementById('tr-cargando-lento');
+        if (el) el.style.visibility = 'visible';
+      }, 6000);
+    </script>
+  <script src="/_expo/static/js/web/__expo-metro-runtime-97703ae02682710149335928b974f18d.js" defer></script><script src="/_expo/static/js/web/__common-9ad93bc1a05fffd6a0676e8540f19cd2.js" defer></script><script src="/_expo/static/js/web/entry-2fe6b8b611855091e20a0c1dfdca0077.js" defer></script>
 </body>
 </html>

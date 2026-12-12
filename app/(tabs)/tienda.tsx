@@ -45,7 +45,7 @@ import {
   ClipboardList,
   QrCode,
   Search,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { useRouter } from 'expo-router';
 import { db, auth } from '@/lib/firebase';
 import { registrarMetrica, type RolMetrica } from '@/lib/metricas';
@@ -65,6 +65,7 @@ import {
   textoStock,
 } from '@/lib/productos';
 import { pedirMotivoYReportar } from '@/lib/reportes';
+import { marcarPasoEmbudo } from '@/lib/embudo';
 import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza';
 
 interface Producto {
@@ -570,6 +571,7 @@ export default function TiendaScreen() {
   const enviarReservaAntifraude = async () => {
     if (!uid) {
       setModalReserva(null);
+      marcarPasoEmbudo('muro');
       router.push('/(auth)/login' as any);
       return;
     }
@@ -622,6 +624,7 @@ export default function TiendaScreen() {
 
     setProcesandoReserva(true);
     try {
+      marcarPasoEmbudo('accion');
       await addDoc(collection(db, 'reservas'), {
         productoId: modalReserva.id,
         productoNombre: modalReserva.nombre,
@@ -704,6 +707,7 @@ export default function TiendaScreen() {
   ) => {
     if (!uid) {
       setModalMisPedidos(false);
+      marcarPasoEmbudo('muro');
       router.push('/(auth)/login' as any);
       return;
     }
@@ -748,6 +752,7 @@ export default function TiendaScreen() {
   const manejarClicPedirProducto = (prod: Producto, localAbierto: boolean) => {
     registrarMetrica('clic_reservar_tienda', esInvitado, false, rolMetrica);
     if (!uid) {
+      marcarPasoEmbudo('muro');
       router.push('/(auth)/login' as any);
       return;
     }

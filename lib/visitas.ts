@@ -27,7 +27,7 @@ import { estaInstalada } from '@/lib/pwa';
  * aunque entre después sin sesión.
  */
 
-export type OrigenVisita = 'wa' | 'fb' | 'app' | 'directo';
+export type OrigenVisita = 'wa' | 'fb' | 'tt' | 'app' | 'directo';
 
 const CLAVE_ID = 'tr_dispositivo_id';
 const CLAVE_STAFF = 'tr_dispositivo_staff';
@@ -41,15 +41,18 @@ function leerOrigenInicial(): OrigenVisita {
     const ref = (params.get('ref') || '').toLowerCase();
     if (ref === 'wa' || ref === 'whatsapp') return 'wa';
     if (ref === 'fb' || ref === 'facebook') return 'fb';
+    if (ref === 'tt' || ref === 'tiktok') return 'tt';
     if (params.get('origen') === 'app' || estaInstalada()) return 'app';
 
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
     if (/WhatsApp/i.test(ua)) return 'wa';
     if (/FB_IAB|FBAN|FBAV|FB4A|FBIOS|Instagram/i.test(ua)) return 'fb';
+    if (/musical_ly|TikTok|BytedanceWebview|trill_/i.test(ua)) return 'tt';
 
     const referente = typeof document !== 'undefined' ? document.referrer || '' : '';
     if (/whatsapp/i.test(referente)) return 'wa';
     if (/facebook|fb\.com|instagram/i.test(referente)) return 'fb';
+    if (/tiktok/i.test(referente)) return 'tt';
   } catch {}
   return 'directo';
 }
@@ -104,6 +107,36 @@ async function obtenerIdDispositivo(): Promise<string> {
   const nuevo = generarId();
   await guardar(CLAVE_ID, nuevo);
   return nuevo;
+}
+
+/** ¿Este celular está marcado como del equipo (staff)? No se cuenta en métricas. */
+export async function esDispositivoStaff(): Promise<boolean> {
+  return (await leer(CLAVE_STAFF)) === '1';
+}
+
+const CLAVE_ORIGEN_DIA = 'tr_origen_del_dia';
+
+/**
+ * Origen con el que este celular llegó HOY (wa, fb, tt, app o directo).
+ * Se fija con la primera apertura del día, para que el embudo no cambie de origen
+ * si después recarga la página o vuelve a entrar sin el ?ref=.
+ */
+export async function origenDelDia(): Promise<OrigenVisita> {
+  const { fecha } = getPartesPeru();
+  try {
+    const crudo = await leer(CLAVE_ORIGEN_DIA);
+    const guardado = crudo ? JSON.parse(crudo) : null;
+    if (guardado?.fecha === fecha && typeof guardado.origen === 'string') {
+      // Un enlace con ?ref= de otra red manda sobre "directo"
+      if (guardado.origen === 'directo' && ORIGEN_INICIAL !== 'directo') {
+        await guardar(CLAVE_ORIGEN_DIA, JSON.stringify({ fecha, origen: ORIGEN_INICIAL }));
+        return ORIGEN_INICIAL;
+      }
+      return guardado.origen as OrigenVisita;
+    }
+  } catch {}
+  await guardar(CLAVE_ORIGEN_DIA, JSON.stringify({ fecha, origen: ORIGEN_INICIAL }));
+  return ORIGEN_INICIAL;
 }
 
 let registrando = false;
@@ -165,6 +198,8 @@ export interface ResumenVisitas {
   hoyUnicos: number | null;
   hoyWhatsapp: number | null;
   hoyApp: number | null;
+  hoyFacebook: number | null;
+  hoyTiktok: number | null;
   semanaUnicos: number | null;
   semanaWhatsapp: number | null;
   /** Visitantes únicos por día, del más antiguo (hace 6 días) a hoy */
@@ -189,22 +224,26 @@ function sumar(valores: (number | null)[]): number | null {
 
 /**
  * Solo para el Panel Admin (las reglas solo dejan contar al staff).
- * Cuenta en el servidor sin descargar documentos: ~15 lecturas por actualización.
+ * Cuenta en el servidor sin descargar documentos: ~17 lecturas por actualización.
  */
 export async function obtenerResumenVisitas(): Promise<ResumenVisitas> {
   const fechas = Array.from({ length: 7 }, (_, i) => fechaPeruHaceDias(6 - i));
   const hoy = fechas[fechas.length - 1];
 
-  const [unicos, whatsapp, hoyApp] = await Promise.all([
+  const [unicos, whatsapp, hoyApp, hoyFacebook, hoyTiktok] = await Promise.all([
     Promise.all(fechas.map((f) => contar(f))),
     Promise.all(fechas.map((f) => contar(f, 'wa'))),
     contar(hoy, 'app'),
+    contar(hoy, 'fb'),
+    contar(hoy, 'tt'),
   ]);
 
   return {
     hoyUnicos: unicos[unicos.length - 1],
     hoyWhatsapp: whatsapp[whatsapp.length - 1],
     hoyApp,
+    hoyFacebook,
+    hoyTiktok,
     semanaUnicos: sumar(unicos),
     semanaWhatsapp: sumar(whatsapp),
     porDia: fechas.map((f, i) => ({ fecha: f, unicos: unicos[i] })),

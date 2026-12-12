@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { View, Text, Modal, Pressable, StyleSheet, Platform } from 'react-native';
-import { AlertTriangle, WifiOff, X } from 'lucide-react-native';
+import { AlertTriangle, WifiOff, X } from '@/components/iconos';
 
 // Banner flotante amarillo "Sin red"
 export function OfflineBanner({ visible }: { visible: boolean }) {

@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { esCorreoSuperAdmin } from '@/lib/admin';
+import { esCorreoInterno } from '@/lib/acceso';
 import { activarPruebaGratis } from '@/lib/membresias';
 import type { Rol, Usuario } from '@/types';
 
@@ -34,7 +35,7 @@ interface AuthState {
   registrar: (
     email: string,
     password: string,
-    data: { nombre: string; celular: string; caserio: string }
+    data: { nombre: string; celular: string; caserio: string; correoContacto?: string }
   ) => Promise<void>;
   logout: () => Promise<void>;
   refrescarPerfil: () => Promise<void>;
@@ -123,9 +124,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
       await updateProfile(cred.user, { displayName: data.nombre });
-      const emailNorm = email.trim().toLowerCase();
+      // Cuentas por celular: el correo interno (9XXXXXXXX@cel.tamboruta.app) no se guarda
+      // en el perfil; se guarda el correo real solo si el vecino lo escribió.
+      const emailNorm = esCorreoInterno(email)
+        ? (data.correoContacto || '').trim().toLowerCase()
+        : email.trim().toLowerCase();
       // Un correo recién registrado con contraseña no está verificado: nunca es admin aquí
-      const esAdmin = esCorreoSuperAdmin(emailNorm, cred.user.emailVerified);
+      const esAdmin = esCorreoSuperAdmin(email.trim().toLowerCase(), cred.user.emailVerified);
 
       const nuevo: any = {
         uid: cred.user.uid,
@@ -134,6 +139,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         celular: data.celular,
         rol: 'cliente',
         caserio: data.caserio,
+        ...(esCorreoInterno(email) ? { accesoConCelular: true } : {}),
         strikes: 0,
         viajes_completados: 0,
         calificacion_promedio: 5,

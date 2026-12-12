@@ -15,7 +15,7 @@ import {
   MessageCircle,
   MapPin,
   ShieldCheck,
-} from 'lucide-react-native';
+} from '@/components/iconos';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import {
   collection,
@@ -39,6 +39,7 @@ import {
 import { pedirMotivoYReportar } from '@/lib/reportes';
 import { SelloConfianza } from '@/components/SelloConfianza';
 import { guardarRutaRetorno } from '@/lib/navegacion';
+import { marcarPasoEmbudo } from '@/lib/embudo';
 
 interface Producto {
   id: string;
@@ -317,6 +318,7 @@ export default function StoreProfileScreen() {
                 onPress={() => {
                   // Después de entrar, vuelve a esta misma tienda (enlace compartido)
                   if (vendedorId) guardarRutaRetorno(`/tienda/${vendedorId}`);
+                  marcarPasoEmbudo('muro');
                   router.push('/(auth)/login' as any);
                 }}
                 style={styles.btnContactar}

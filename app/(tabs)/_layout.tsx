@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { Tabs, useRouter } from "expo-router";
 import { onSnapshot, doc, setDoc, collection, query, where } from "firebase/firestore";
-import { MessageSquare, Home, Store, User, Shield, MessageCircle } from "lucide-react-native";
+import { MessageSquare, Home, Store, User, Shield, MessageCircle } from '@/components/iconos';
 import { auth, db } from "@/lib/firebase";
 import { useAuthStore } from "@/store/useAuthStore";
 import { DIAS_PRUEBA_GRATIS, activarPruebaGratis } from "@/lib/membresias";
