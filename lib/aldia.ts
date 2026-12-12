@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -180,11 +181,17 @@ export function estaFijado(pub: any): boolean {
   return pub?.fijado === true && typeof pub?.fijadoHasta === 'number' && pub.fijadoHasta > Date.now();
 }
 
-/** Orden de Al Día: primero el fijado, luego el más reciente. */
+/** Prioridad arriba de Al Día: 📊 pregunta de hoy (2) > 📌 tema de la semana (1) > resto (0). */
+function prioridad(p: any): number {
+  if (esEncuesta(p)) return 2;
+  return estaFijado(p) ? 1 : 0;
+}
+
+/** Orden de Al Día: pregunta de hoy, luego el fijado, luego el más reciente. */
 export function ordenarAlDia<T extends { createdAt?: any }>(lista: T[]): T[] {
   return [...lista].sort((a: any, b: any) => {
-    const fa = estaFijado(a) ? 1 : 0;
-    const fb = estaFijado(b) ? 1 : 0;
+    const fa = prioridad(a);
+    const fb = prioridad(b);
     if (fa !== fb) return fb - fa;
     return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
   });
@@ -299,11 +306,11 @@ export function puntajeTema(pub: any): number {
   return totalReacciones(pub) + totalComentarios(pub) * 2;
 }
 
-/** Fijado primero; luego el de más movimiento; a igual movimiento, el más reciente. */
+/** Pregunta de hoy y fijado primero; luego el de más movimiento; a igual movimiento, el más reciente. */
 export function ordenarPorMovimiento<T extends { createdAt?: any }>(lista: T[]): T[] {
   return [...lista].sort((a: any, b: any) => {
-    const fa = estaFijado(a) ? 1 : 0;
-    const fb = estaFijado(b) ? 1 : 0;
+    const fa = prioridad(a);
+    const fb = prioridad(b);
     if (fa !== fb) return fb - fa;
     const pa = puntajeTema(a);
     const pb = puntajeTema(b);
@@ -322,4 +329,97 @@ export function haceCuanto(createdAt: any): string {
   const horas = Math.round(minutos / 60);
   if (horas < 24) return `hace ${horas} h`;
   return `hace ${Math.round(horas / 24)} d`;
+}
+
+// ---------------------------------------------------------------------------
+// 📊 La pregunta de hoy (encuesta de 1 toque)
+// ---------------------------------------------------------------------------
+/**
+ * Es un tema de Al Día con `encuesta: { pregunta, opciones }` (2 o 3 opciones).
+ * Cada opción usa uno de los 3 contadores de reacción que firestore.rules ya valida:
+ *   opción 1 → 'fuego' · opción 2 → 'risa' · opción 3 → 'asombro'
+ * Así: 1 voto por persona, contadores exactos y el voto de cada uno queda PRIVADO
+ * (mural/{id}/reacciones/{uid} solo lo lee su dueño). Todos ven solo los totales.
+ */
+export const RANURAS_ENCUESTA: TipoReaccion[] = ['fuego', 'risa', 'asombro'];
+
+export interface EncuestaAlDia {
+  pregunta: string;
+  opciones: string[];
+}
+
+export function esEncuesta(pub: any): boolean {
+  const e = pub?.encuesta;
+  return Boolean(
+    e && typeof e.pregunta === 'string' && Array.isArray(e.opciones) && e.opciones.length >= 2 && e.opciones.length <= 3
+  );
+}
+
+/** Totales y porcentajes por opción (lo que ve todo el mundo, invitados incluidos). */
+export function resultadosEncuesta(
+  pub: any,
+  ajuste?: Partial<Record<TipoReaccion, number>>
+): { texto: string; ranura: TipoReaccion; votos: number; pct: number }[] {
+  if (!esEncuesta(pub)) return [];
+  const r = pub.reacciones || {};
+  const filas = (pub.encuesta.opciones as string[]).map((texto, i) => {
+    const ranura = RANURAS_ENCUESTA[i];
+    const votos = Math.max(0, Number(r[ranura] || 0) + Number(ajuste?.[ranura] || 0));
+    return { texto, ranura, votos, pct: 0 };
+  });
+  const total = filas.reduce((t, f) => t + f.votos, 0);
+  filas.forEach((f) => {
+    f.pct = total > 0 ? Math.round((f.votos / total) * 100) : 0;
+  });
+  return filas;
+}
+
+export function totalVotosEncuesta(pub: any, ajuste?: Partial<Record<TipoReaccion, number>>): number {
+  return resultadosEncuesta(pub, ajuste).reduce((t, f) => t + f.votos, 0);
+}
+
+/** Votar (o cambiar el voto; tocar la misma opción lo quita). Devuelve la ranura que quedó. */
+export async function votarEncuesta(pubId: string, uid: string, indice: number) {
+  const ranura = RANURAS_ENCUESTA[indice];
+  if (!ranura) return null;
+  return reaccionarAlDia(pubId, uid, ranura);
+}
+
+/**
+ * Panel Admin: publica "La pregunta de hoy" ya aprobada (queda arriba de Al Día y en la portada).
+ * Se crea "en revisión" (como pide firestore.rules) y el staff la publica en el mismo paso.
+ */
+export async function crearPreguntaDelDia(datos: {
+  pregunta: string;
+  opciones: string[];
+  horas: number;
+  autorUid: string;
+  revisor: string;
+}): Promise<string> {
+  const opciones = datos.opciones.map((o) => o.trim().slice(0, 40)).filter(Boolean).slice(0, 3);
+  if (opciones.length < 2) throw new Error('faltan_opciones');
+  const pregunta = datos.pregunta.trim().slice(0, 140);
+  const horas = Math.min(48, Math.max(6, datos.horas));
+  const ref = await addDoc(collection(db, 'mural'), {
+    tipo: 'comunidad',
+    categoria: CATEGORIA_AL_DIA,
+    tema: 'pregunta',
+    creadorUid: datos.autorUid,
+    creadorNombre: 'TamboRuta',
+    descripcion: pregunta,
+    encuesta: { pregunta, opciones },
+    fotoUrl: null,
+    cuposChamba: 0,
+    duracionHoras: horas,
+    estado: 'en_revision',
+    expiraEn: Date.now() + horas * 60 * 60 * 1000,
+    createdAt: serverTimestamp(),
+  });
+  await updateDoc(ref, {
+    estado: 'abierta',
+    expiraEn: Date.now() + horas * 60 * 60 * 1000,
+    revisadoPor: datos.revisor,
+    revisadoEn: serverTimestamp(),
+  });
+  return ref.id;
 }

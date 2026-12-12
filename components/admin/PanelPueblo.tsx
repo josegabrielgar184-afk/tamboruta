@@ -28,8 +28,14 @@ import {
   type ServicioPueblo,
 } from '@/lib/serviciosPueblo';
 import { compartirAlertaWhatsApp } from '@/components/BannerAlerta';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { collection, doc, getDoc, getDocs, query, updateDoc, where } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import {
+  crearPreguntaDelDia,
+  esEncuesta,
+  resultadosEncuesta,
+  totalVotosEncuesta,
+} from '@/lib/aldia';
 import { guardarCentral, whatsappPe } from '@/lib/contacto';
 
 /**
@@ -53,10 +59,155 @@ function errorPermiso(e: any) {
 export default function PanelPueblo({ autor }: { autor: string }) {
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+      <EditorPregunta autor={autor} />
       <EditorCentral autor={autor} />
       <EditorAlerta autor={autor} />
       <EditorServicios autor={autor} />
     </ScrollView>
+  );
+}
+
+/** 📊 La pregunta de hoy: encuesta de 1 toque fijada arriba en Al Día y en la portada */
+function EditorPregunta({ autor }: { autor: string }) {
+  const [pregunta, setPregunta] = useState('');
+  const [opciones, setOpciones] = useState<string[]>(['Sí', 'No']);
+  const [horas, setHoras] = useState(24);
+  const [guardando, setGuardando] = useState(false);
+  const [activas, setActivas] = useState<any[] | null>(null);
+
+  const cargar = async () => {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'mural'), where('tipo', '==', 'comunidad'), where('estado', '==', 'abierta'))
+      );
+      const ahora = Date.now();
+      setActivas(
+        snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((p) => esEncuesta(p) && (!p.expiraEn || p.expiraEn > ahora))
+      );
+    } catch {
+      setActivas([]);
+    }
+  };
+
+  useEffect(() => {
+    cargar();
+  }, []);
+
+  const cambiarOpcion = (i: number, texto: string) =>
+    setOpciones((ops) => ops.map((o, j) => (j === i ? texto : o)));
+
+  const publicar = async () => {
+    const limpias = opciones.map((o) => o.trim()).filter(Boolean);
+    if (pregunta.trim().length < 8) {
+      aviso('Falta la pregunta', 'Escribe una pregunta corta y clara (mínimo 8 letras).');
+      return;
+    }
+    if (limpias.length < 2) {
+      aviso('Faltan opciones', 'Pon al menos 2 respuestas.');
+      return;
+    }
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    setGuardando(true);
+    try {
+      // Si ya hay una activa, se cierra para que siempre haya UNA pregunta de hoy
+      for (const p of activas || []) {
+        await updateDoc(doc(db, 'mural', p.id), { estado: 'cerrada' });
+      }
+      await crearPreguntaDelDia({ pregunta, opciones: limpias, horas, autorUid: uid, revisor: autor });
+      setPregunta('');
+      setOpciones(['Sí', 'No']);
+      aviso('Pregunta publicada', 'Ya está fijada arriba en 🔥 Al Día y en la portada. Compártela por WhatsApp desde el Mural.');
+      cargar();
+    } catch (e) {
+      aviso('Error', errorPermiso(e));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const cerrar = async (id: string) => {
+    try {
+      await updateDoc(doc(db, 'mural', id), { estado: 'cerrada' });
+      cargar();
+    } catch (e) {
+      aviso('Error', errorPermiso(e));
+    }
+  };
+
+  return (
+    <View style={s.caja}>
+      <Text style={s.titulo}>📊 La pregunta de hoy</Text>
+      <Text style={s.sub}>
+        Una encuesta de 1 toque. Todos ven los resultados (también sin cuenta); nadie ve quién votó qué. Máximo 3
+        respuestas. Al publicar una nueva, la anterior se cierra.
+      </Text>
+
+      {activas === null ? (
+        <ActivityIndicator color="#059669" style={{ marginVertical: 8 }} />
+      ) : (
+        activas.map((p) => (
+          <View key={p.id} style={s.activa}>
+            <Text style={s.activaTxt}>🟢 Activa: {p.encuesta.pregunta}</Text>
+            <Text style={{ fontSize: 12, color: '#065f46', marginTop: 4 }}>
+              {resultadosEncuesta(p)
+                .map((r) => `${r.texto} ${r.pct}%`)
+                .join(' · ')}{' '}
+              ({totalVotosEncuesta(p)} votos)
+            </Text>
+            <Pressable onPress={() => cerrar(p.id)} style={[s.chipMini, { alignSelf: 'flex-start', marginTop: 6 }]}>
+              <Text style={s.chipMiniTxt}>Cerrar ahora</Text>
+            </Pressable>
+          </View>
+        ))
+      )}
+
+      <Text style={s.label}>Pregunta</Text>
+      <TextInput
+        value={pregunta}
+        onChangeText={setPregunta}
+        placeholder="¿Hoy llegó el agua a tu calle?"
+        placeholderTextColor="#9ca3af"
+        maxLength={140}
+        style={s.input}
+      />
+      <Text style={s.label}>Respuestas (2 o 3)</Text>
+      {opciones.map((o, i) => (
+        <View key={i} style={{ flexDirection: 'row', gap: 6, marginBottom: 6 }}>
+          <TextInput
+            value={o}
+            onChangeText={(t) => cambiarOpcion(i, t)}
+            placeholder={`Respuesta ${i + 1}`}
+            placeholderTextColor="#9ca3af"
+            maxLength={40}
+            style={[s.input, { flex: 1, minWidth: 0 }]}
+          />
+          {opciones.length > 2 && (
+            <Pressable onPress={() => setOpciones((ops) => ops.filter((_, j) => j !== i))} style={s.btnQuitar}>
+              <Text style={{ color: '#b91c1c', fontWeight: '900' }}>✕</Text>
+            </Pressable>
+          )}
+        </View>
+      ))}
+      {opciones.length < 3 && (
+        <Pressable onPress={() => setOpciones((ops) => [...ops, ''])} style={s.btnAgregar}>
+          <Text style={s.btnAgregarTxt}>+ Tercera respuesta</Text>
+        </Pressable>
+      )}
+      <Text style={s.label}>Duración</Text>
+      <View style={s.chips}>
+        {[24, 48].map((h) => (
+          <Pressable key={h} onPress={() => setHoras(h)} style={[s.chip, horas === h && s.chipActivo]}>
+            <Text style={[s.chipTxt, horas === h && { color: '#fff' }]}>{h} horas</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Pressable onPress={publicar} disabled={guardando} style={[s.btnGrande, { backgroundColor: '#1d4ed8' }, guardando && { opacity: 0.6 }]}>
+        {guardando ? <ActivityIndicator color="#fff" /> : <Text style={s.btnGrandeTxt}>Publicar pregunta</Text>}
+      </Pressable>
+    </View>
   );
 }
 

@@ -142,6 +142,15 @@ async function tarjetaTema(id, origen) {
     ? ETIQUETA_TEMA[pub.tema] || '🔥 AL DÍA'
     : ETIQUETA_CATEGORIA[pub.categoria] || '📢 AVISO';
   const foto = imagenTarjeta(pub.fotoUrl);
+  if (pub.encuesta && pub.encuesta.pregunta) {
+    const ops = Array.isArray(pub.encuesta.opciones) ? pub.encuesta.opciones.join(' · ') : '';
+    return {
+      titulo: `📊 La pregunta de hoy: ${recortar(pub.encuesta.pregunta, 80)}`,
+      descripcion: `${recortar(ops, 90)} — Vota en 1 toque en TamboRuta y mira los resultados.`,
+      imagen: `${origen}/og/aldia.jpg`,
+      conFoto: false,
+    };
+  }
   return {
     titulo: `${etiqueta}: ${recortar(pub.descripcion, 80)}`,
     descripcion: esAlDia

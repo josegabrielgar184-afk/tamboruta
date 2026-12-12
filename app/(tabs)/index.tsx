@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import {
   View,
   Text,
+  Image,
   TextInput,
   Pressable,
   FlatList,
@@ -76,7 +77,10 @@ import {
   puntajeTema,
   totalComentarios,
   totalReacciones,
+  esEncuesta,
 } from '@/lib/aldia';
+import PreguntaDelDia from '@/components/PreguntaDelDia';
+import { imagenLigera } from '@/lib/conexion';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { scheduleNotification } from '@/lib/notificaciones';
@@ -389,6 +393,10 @@ export default function RutasScreen() {
   const [novedadesMural, setNovedadesMural] = useState<any[]>([]);
   // 🔥 Al Día: temas aprobados vigentes (tarjeta propia, separada de las tiendas)
   const [temasAlDia, setTemasAlDia] = useState<any[]>([]);
+  // 📊 La pregunta de hoy va en su propia tarjeta; la de Al Día muestra los temas normales
+  const preguntaHoy = temasAlDia.find((t) => esEncuesta(t)) || null;
+  const temasNormales = temasAlDia.filter((t) => !esEncuesta(t));
+  const temaDestacado = temasNormales[0] || null;
   // Formulario simplificado: opciones extra plegadas y envío sin duplicados
   const [mostrarMasOpciones, setMostrarMasOpciones] = useState(false);
   const [enviandoSolicitud, setEnviandoSolicitud] = useState(false);
@@ -1713,23 +1721,31 @@ export default function RutasScreen() {
           style={styles.alDiaCard}
           accessibilityLabel="Ver lo que pasa hoy en CP3 y Tambo"
         >
-          <View style={{ flex: 1 }}>
+          {temaDestacado?.fotoUrl ? (
+            <Image
+              source={{ uri: imagenLigera(temaDestacado.fotoUrl, 160) }}
+              style={styles.alDiaMiniatura}
+              resizeMode="cover"
+            />
+          ) : null}
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.alDiaTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
-            {temasAlDia.length > 0 ? (
+            {temaDestacado ? (
               <>
-                <Text style={styles.alDiaEtiqueta}>
-                  {estaFijado(temasAlDia[0])
+                <Text style={styles.alDiaEtiqueta} numberOfLines={1}>
+                  {estaFijado(temaDestacado)
                     ? '📌 TEMA DE LA SEMANA'
-                    : puntajeTema(temasAlDia[0]) > 0
-                      ? `LO MÁS 🔥 DE HOY · ${infoTema(temasAlDia[0].tema).corto}`
-                      : `🆕 LO ÚLTIMO · ${infoTema(temasAlDia[0].tema).corto}`}
+                    : puntajeTema(temaDestacado) > 0
+                      ? `LO MÁS 🔥 DE HOY · ${infoTema(temaDestacado.tema).corto}`
+                      : `🆕 LO ÚLTIMO · ${infoTema(temaDestacado.tema).corto}`}
                 </Text>
                 <Text style={styles.alDiaTexto} numberOfLines={2}>
-                  {temasAlDia[0].descripcion}
+                  {temaDestacado.descripcion}
                 </Text>
-                <Text style={styles.alDiaMovimiento}>
-                  🔥 {totalReacciones(temasAlDia[0])} · 💬 {totalComentarios(temasAlDia[0])} ·{' '}
-                  {haceCuanto(temasAlDia[0].revisadoEn || temasAlDia[0].createdAt)}
+                <Text style={styles.alDiaMovimiento} numberOfLines={1}>
+                  🔥 {totalReacciones(temaDestacado)} · 💬 {totalComentarios(temaDestacado)} ·{' '}
+                  {haceCuanto(temaDestacado.revisadoEn || temaDestacado.createdAt)}
+                  {temaDestacado.fotoUrl && temasNormales.length > 1 ? ` · ${temasNormales.length} temas ›` : ''}
                 </Text>
               </>
             ) : (
@@ -1738,15 +1754,29 @@ export default function RutasScreen() {
               </Text>
             )}
           </View>
-          <View style={styles.alDiaContador}>
-            <Text style={styles.alDiaContadorNum}>
-              {temasAlDia.length > 0 ? temasAlDia.length : '+'}
-            </Text>
-            <Text style={styles.alDiaContadorTxt}>
-              {temasAlDia.length === 1 ? 'tema' : temasAlDia.length > 1 ? 'temas' : 'contar'}
-            </Text>
-          </View>
+          {/* Con miniatura no cabe el contador: va en la línea de movimiento */}
+          {!temaDestacado?.fotoUrl && (
+            <View style={styles.alDiaContador}>
+              <Text style={styles.alDiaContadorNum}>
+                {temasNormales.length > 0 ? temasNormales.length : '+'}
+              </Text>
+              <Text style={styles.alDiaContadorTxt}>
+                {temasNormales.length === 1 ? 'tema' : temasNormales.length > 1 ? 'temas' : 'contar'}
+              </Text>
+            </View>
+          )}
         </Pressable>
+      )}
+
+      {/* 📊 La pregunta de hoy: votar en 1 toque (resultados visibles para todos) */}
+      {!viajeActivo && preguntaHoy && (
+        <View style={{ marginHorizontal: 20, marginBottom: 12 }}>
+          <PreguntaDelDia
+            pub={preguntaHoy}
+            compacto
+            onVerMas={() => router.push(`/t/${preguntaHoy.id}` as any)}
+          />
+        </View>
       )}
 
       {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
@@ -3728,6 +3758,14 @@ const styles = StyleSheet.create({
   alDiaTexto: { color: '#fed7aa', fontSize: 12, fontWeight: '700', marginTop: 2, lineHeight: 16 },
   alDiaEtiqueta: { color: '#fdba74', fontSize: 10, fontWeight: '900', marginTop: 3, letterSpacing: 0.3 },
   alDiaMovimiento: { color: '#ffffff', fontSize: 11, fontWeight: '800', marginTop: 3 },
+  alDiaMiniatura: {
+    width: 64,
+    height: 64,
+    borderRadius: 12,
+    backgroundColor: '#9a3412',
+    borderWidth: 1,
+    borderColor: '#fb923c',
+  },
   alDiaContador: {
     backgroundColor: '#ea580c',
     borderRadius: 12,

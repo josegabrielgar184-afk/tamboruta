@@ -17,10 +17,12 @@ import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/fir
 import { auth, db } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
 import BannerInstalar from '@/components/BannerInstalar';
+import PreguntaDelDia from '@/components/PreguntaDelDia';
 import {
   CATEGORIA_AL_DIA,
   REACCIONES,
   agregarComentarioMural,
+  esEncuesta,
   estaFijado,
   haceCuanto,
   infoTema,
@@ -280,7 +282,11 @@ export default function TemaCompartidoScreen() {
             <Text style={s.etiqueta}>
               {esAlDia ? `🔥 AL DÍA · ${infoTema(pub.tema).etiqueta}` : etiquetaPublicacion(pub)}
             </Text>
-            <Text style={s.descripcion}>{pub.descripcion}</Text>
+            {esEncuesta(pub) ? (
+              <PreguntaDelDia pub={pub} />
+            ) : (
+              <Text style={s.descripcion}>{pub.descripcion}</Text>
+            )}
 
             {pub.fotoUrl ? (
               <Image source={{ uri: imagenLigera(pub.fotoUrl, 800) }} style={s.foto} resizeMode="cover" />
@@ -297,7 +303,7 @@ export default function TemaCompartidoScreen() {
               </Text>
             )}
 
-            {esAlDia && (
+            {esAlDia && !esEncuesta(pub) && (
               <View style={s.filaReacciones}>
                 {REACCIONES.map((r) => {
                   const mia = misReacciones[pub.id] === r.id;

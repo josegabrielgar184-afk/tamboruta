@@ -50,6 +50,7 @@ import { useSoundAlerta } from '@/hooks/useSoundAlerta';
 import { pedirMotivoYReportar } from '@/lib/reportes';
 import { contieneTextoProhibido } from '@/lib/textoMural';
 import { compartirPublicacion } from '@/lib/compartir';
+import PreguntaDelDia from '@/components/PreguntaDelDia';
 import { imagenLigera } from '@/lib/conexion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 import {
@@ -65,6 +66,7 @@ import {
   estaFijado,
   fijarTemaDeLaSemana,
   ordenarPorMovimiento,
+  esEncuesta,
   totalComentarios as contarComentarios,
   infoTema,
   leerMisReacciones,
@@ -220,7 +222,6 @@ export default function MuralScreen() {
   const [moderandoId, setModerandoId] = useState<string | null>(null);
   const reaccionandoRef = useRef<string | null>(null);
   const [ordenAlDia, setOrdenAlDia] = useState<'recientes' | 'populares'>('recientes');
-  const [verReglasAlDia, setVerReglasAlDia] = useState(false);
 
   // Modo Mirón: leer es libre; publicar o comentar pide entrar con cuenta
   const pedirCuenta = (accion: string) => {
@@ -654,6 +655,23 @@ export default function MuralScreen() {
     }
   };
 
+  // "+ Publicar" de la cabecera: Al Día va a revisión; las demás secciones, 1 aviso activo por persona
+  const abrirPublicar = () => {
+    if (!uid) {
+      pedirCuenta(enAlDia ? 'contar lo que pasa en el pueblo' : 'publicar un aviso');
+      return;
+    }
+    if (!enAlDia && miPublicacionActiva) {
+      mostrarAlerta(
+        'Ya tienes un aviso activo',
+        'Puedes tener 1 aviso a la vez. Bórralo con "Ya lo resolví" si deseas subir otro.'
+      );
+      return;
+    }
+    setCategoriaNueva(enAlDia ? 'aldia' : vista);
+    setModalNuevo(true);
+  };
+
   const getEtiquetaCategoria = (cat?: CategoriaMural, tema?: string) => {
     if (cat === CATEGORIA_AL_DIA) return `🔥 Al Día · ${infoTema(tema).etiqueta}`;
     if (cat === 'chambas') return '💼 Chamba / Jornal';
@@ -663,164 +681,62 @@ export default function MuralScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: '#f9fafb' }}>
-      <View
-        style={{
-          flexDirection: 'row',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          paddingHorizontal: 20,
-          paddingTop: Platform.OS === 'web' ? 16 : 54,
-          paddingBottom: 12,
-        }}
-      >
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 26, fontWeight: '800', color: '#111827' }}>Mural Comunal</Text>
-          <Text style={{ fontSize: 13, color: '#6b7280', marginTop: 1 }}>
-            Al Día, chambas, perdidos y avisos de Tambogrande y CP3
-          </Text>
-        </View>
+      {/* Cabecera compacta: título + "+ Publicar" (el feed queda a la vista de inmediato) */}
+      <View style={styles.cabecera}>
+        <Text style={styles.cabeceraTitulo}>Mural</Text>
+        <Pressable onPress={abrirPublicar} style={styles.btnPublicar} accessibilityLabel="Publicar">
+          <Text style={styles.btnPublicarTxt}>{enAlDia ? '+ Contar algo' : '+ Publicar'}</Text>
+        </Pressable>
       </View>
 
-      <View style={{ paddingHorizontal: 20, marginBottom: 12 }}>
-        <View style={styles.avisoSeguridad}>
-          <ShieldAlert color="#92400e" size={16} />
-          <Text style={{ color: '#92400e', fontSize: 11, fontWeight: '700', flex: 1 }}>
-            Espacio seguro y público: sin celulares, enlaces ni insultos. Usa ⚑ para reportar.
-          </Text>
-        </View>
-      </View>
-
-      <View style={{ paddingHorizontal: 20, marginBottom: 12 }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+      <View style={{ paddingLeft: 16, marginBottom: 8 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingRight: 16 }}>
           <Pressable
             onPress={() => setVista('aldia')}
             style={[styles.tabChip, styles.tabChipAlDia, enAlDia && styles.tabChipAlDiaActivo]}
           >
-            <Text style={[styles.tabChipText, { color: enAlDia ? '#fff' : '#9a3412' }]}>
-              🔥 Al Día
-            </Text>
+            <Text style={[styles.tabChipText, { color: enAlDia ? '#fff' : '#9a3412' }]}>🔥 Al Día</Text>
             {esModerador && porRevisar.length > 0 ? (
               <View style={styles.badgeRevision}>
                 <Text style={styles.badgeRevisionTxt}>{porRevisar.length}</Text>
               </View>
             ) : null}
           </Pressable>
-
-          <Pressable
-            onPress={() => setVista('chambas')}
-            style={[styles.tabChip, vista === 'chambas' && styles.tabChipActive]}
-          >
-            <Briefcase color={vista === 'chambas' ? '#fff' : '#374151'} size={14} />
-            <Text style={[styles.tabChipText, vista === 'chambas' && { color: '#fff' }]}>
-              💼 Trabajo / Jornal
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setVista('perdidos')}
-            style={[styles.tabChip, vista === 'perdidos' && styles.tabChipActive]}
-          >
-            <Search color={vista === 'perdidos' ? '#fff' : '#374151'} size={14} />
-            <Text style={[styles.tabChipText, vista === 'perdidos' && { color: '#fff' }]}>
-              🔍 Perdidos
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setVista('avisos')}
-            style={[styles.tabChip, vista === 'avisos' && styles.tabChipActive]}
-          >
-            <Megaphone color={vista === 'avisos' ? '#fff' : '#374151'} size={14} />
-            <Text style={[styles.tabChipText, vista === 'avisos' && { color: '#fff' }]}>
-              📢 Avisos / Comunidad
-            </Text>
-          </Pressable>
+          {(
+            [
+              { id: 'chambas', label: '💼 Chambas' },
+              { id: 'perdidos', label: '🔍 Perdidos' },
+              { id: 'avisos', label: '📢 Avisos' },
+            ] as const
+          ).map((t) => (
+            <Pressable
+              key={t.id}
+              onPress={() => setVista(t.id)}
+              style={[styles.tabChip, vista === t.id && styles.tabChipActive]}
+            >
+              <Text style={[styles.tabChipText, vista === t.id && { color: '#fff' }]}>{t.label}</Text>
+            </Pressable>
+          ))}
         </ScrollView>
-      </View>
-
-      <View style={{ paddingHorizontal: 20, marginBottom: 12 }}>
-        {enAlDia ? (
-          <Pressable
-            onPress={() => {
-              if (!uid) {
-                pedirCuenta('contar lo que pasa en el pueblo');
-                return;
-              }
-              setCategoriaNueva('aldia');
-              setModalNuevo(true);
-            }}
-            style={styles.btnAlDia}
-          >
-            <Text style={{ color: '#fff', fontWeight: '900', fontSize: 15 }}>
-              🔥 Cuenta lo que pasa hoy
-            </Text>
-            <Text style={{ color: '#ffedd5', fontWeight: '700', fontSize: 11, marginTop: 2 }}>
-              Gratis · lo revisa el equipo antes de publicarse
-            </Text>
-          </Pressable>
-        ) : miPublicacionActiva ? (
-          <View style={styles.limiteActivoCard}>
-            <CheckCircle2 color="#059669" size={18} />
-            <Text style={{ color: '#065f46', fontSize: 12, fontWeight: '700', flex: 1 }}>
-              Ya tienes tu publicación activa (1 por persona). Bórrala con "Ya lo resolví" si
-              deseas subir otra.
-            </Text>
-          </View>
-        ) : (
-          <Pressable
-            onPress={() => {
-              if (!uid) {
-                pedirCuenta('publicar un aviso');
-                return;
-              }
-              setCategoriaNueva(vista);
-              setModalNuevo(true);
-            }}
-            style={{
-              backgroundColor: '#059669',
-              paddingVertical: 14,
-              borderRadius: 14,
-              flexDirection: 'row',
-              justifyContent: 'center',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <LayoutGrid color="#fff" size={18} />
-            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 15 }}>
-              Publicar en el Mural (Gratis · 1 o 2 días)
-            </Text>
-          </Pressable>
-        )}
       </View>
 
       <FlatList
         data={publicacionesFiltradas}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 110 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 110 }}
         ListHeaderComponent={
           enAlDia ? (
             <View>
-              {/* Reglas plegables: completas si no hay temas o si el vecino las abre */}
-              <Pressable
-                onPress={() => setVerReglasAlDia((v) => !v)}
-                style={styles.reglasAlDia}
-                accessibilityLabel="Ver reglas de Al Día"
-              >
-                <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
-                {verReglasAlDia || publicacionesFiltradas.length === 0 ? (
-                  <>
-                    <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
-                    <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
-                  </>
-                ) : (
-                  <Text style={styles.reglasTxt}>
-                    🚫 Sin nombres de vecinos ni acusaciones ·{' '}
-                    <Text style={{ fontWeight: '900', textDecorationLine: 'underline' }}>Ver reglas</Text>
-                  </Text>
-                )}
-              </Pressable>
+              {/* Las reglas se ven en el formulario al publicar (y aquí solo si no hay temas) */}
+              {publicacionesFiltradas.length === 0 && !loading && (
+                <View style={styles.reglasAlDia}>
+                  <Text style={styles.reglasTitulo}>🔥 Lo que pasa hoy en CP3 y Tambo</Text>
+                  <Text style={styles.reglasTxt}>✅ {REGLAS_AL_DIA.si}</Text>
+                  <Text style={styles.reglasTxt}>🚫 {REGLAS_AL_DIA.no}</Text>
+                </View>
+              )}
 
+              {publicacionesFiltradas.length > 1 && (
               <View style={styles.filaOrden}>
                 {(
                   [
@@ -841,6 +757,7 @@ export default function MuralScreen() {
                   </Pressable>
                 ))}
               </View>
+              )}
 
               {/* Staff: cola de revisión */}
               {esModerador && porRevisar.length > 0 && (
@@ -967,6 +884,7 @@ export default function MuralScreen() {
             : 24;
           const esMio = Boolean(uid && uid === String(item.creadorUid).trim());
           const esTemaAlDia = item.categoria === CATEGORIA_AL_DIA;
+          const encuesta = esTemaAlDia && esEncuesta(item);
           const fijado = esTemaAlDia && estaFijado(item);
 
           return (
@@ -1068,14 +986,20 @@ export default function MuralScreen() {
                 </View>
               ) : null}
 
-              <Text style={{ color: '#374151', fontSize: 15, lineHeight: 21, marginBottom: 10 }}>
-                {item.descripcion}
-              </Text>
+              {encuesta ? (
+                <View style={{ marginBottom: 10 }}>
+                  <PreguntaDelDia pub={item} />
+                </View>
+              ) : (
+                <Text style={{ color: '#374151', fontSize: 15, lineHeight: 21, marginBottom: 10 }}>
+                  {item.descripcion}
+                </Text>
+              )}
 
               {item.fotoUrl ? (
                 <Image
                   source={{ uri: imagenLigera(item.fotoUrl, 700) }}
-                  style={{ width: '100%', height: 190, borderRadius: 14, marginBottom: 10 }}
+                  style={{ width: '100%', aspectRatio: 4 / 3, maxHeight: 360, borderRadius: 14, marginBottom: 10, backgroundColor: '#f3f4f6' }}
                   resizeMode="cover"
                 />
               ) : null}
@@ -1088,7 +1012,7 @@ export default function MuralScreen() {
                 </Text>
               )}
 
-              {esTemaAlDia && (
+              {esTemaAlDia && !encuesta && (
                 <View style={styles.filaReacciones}>
                   {REACCIONES.map((r) => {
                     const mia = misReacciones[item.id] === r.id;
@@ -1225,6 +1149,13 @@ export default function MuralScreen() {
               <Pressable onPress={() => setModalNuevo(false)}>
                 <X color="#6b7280" size={24} />
               </Pressable>
+            </View>
+
+            <View style={styles.avisoSeguridad}>
+              <ShieldAlert color="#92400e" size={16} />
+              <Text style={{ color: '#92400e', fontSize: 11, fontWeight: '700', flex: 1 }}>
+                Es público: sin celulares, enlaces ni insultos. Usa ⚑ para reportar.
+              </Text>
             </View>
 
             <Text style={styles.label}>1. Elige la sección:</Text>
@@ -1472,6 +1403,9 @@ export default function MuralScreen() {
                 <Text style={{ fontSize: 12, color: '#6b7280' }} numberOfLines={1}>
                   Aviso de {pubComentarios?.creadorNombre}: {pubComentarios?.descripcion}
                 </Text>
+                <Text style={{ fontSize: 11, color: '#92400e', fontWeight: '700', marginTop: 2 }}>
+                  🔒 Público: sin celulares, enlaces ni insultos. Usa ⚑ para reportar.
+                </Text>
               </View>
               <Pressable onPress={() => setPubComentarios(null)}>
                 <X color="#6b7280" size={24} />
@@ -1669,7 +1603,25 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#fde68a',
+    marginBottom: 12,
   },
+  cabecera: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'web' ? 12 : 50,
+    paddingBottom: 8,
+  },
+  cabeceraTitulo: { fontSize: 24, fontWeight: '900', color: '#111827' },
+  btnPublicar: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 14,
+    minHeight: 40,
+    borderRadius: 20,
+    justifyContent: 'center',
+  },
+  btnPublicarTxt: { color: '#fff', fontWeight: '900', fontSize: 14 },
   tabChipAlDia: { backgroundColor: '#fff7ed', borderColor: '#fdba74' },
   avisoAdelanto: {
     fontSize: 12,

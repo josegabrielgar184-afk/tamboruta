@@ -43,7 +43,15 @@ export function textoParaCompartir(pub: {
   categoria?: string;
   tema?: string;
   descripcion?: string;
+  encuesta?: { pregunta?: string; opciones?: string[] } | null;
 }): string {
+  if (pub.encuesta?.pregunta && Array.isArray(pub.encuesta.opciones)) {
+    const ops = pub.encuesta.opciones.map((o) => `▫️ ${o}`).join('\n');
+    return (
+      `📊 LA PREGUNTA DE HOY en CP3 y Tambo\n\n${recortar(pub.encuesta.pregunta, 140)}\n${ops}\n\n` +
+      `🗳️ Vota en 1 toque y mira los resultados: ${urlPublicacion(pub.id, 'wa')}`
+    );
+  }
   const titular = `${etiquetaPublicacion(pub)}: ${recortar(pub.descripcion || '', 140)}`;
   const cabecera =
     pub.categoria === CATEGORIA_AL_DIA ? '🔥 Lo que pasa hoy en CP3 y Tambo\n\n' : '';
@@ -72,6 +80,7 @@ export async function compartirPublicacion(pub: {
   categoria?: string;
   tema?: string;
   descripcion?: string;
+  encuesta?: { pregunta?: string; opciones?: string[] } | null;
 }): Promise<ResultadoCompartir> {
   if (pub.estado !== 'abierta') return 'no_publicado';
   const mensaje = textoParaCompartir(pub);
