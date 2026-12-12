@@ -18,6 +18,7 @@ import { auth, db } from '@/lib/firebase';
 import { useAuthStore } from '@/store/useAuthStore';
 import BannerInstalar from '@/components/BannerInstalar';
 import PreguntaDelDia from '@/components/PreguntaDelDia';
+import { marcarSeccion } from '@/lib/audiencia';
 import {
   CATEGORIA_AL_DIA,
   REACCIONES,
@@ -242,6 +243,9 @@ export default function TemaCompartidoScreen() {
 
   const vencido = Boolean(pub && typeof pub.expiraEn === 'number' && pub.expiraEn < Date.now());
   const esAlDia = pub?.categoria === CATEGORIA_AL_DIA;
+  useEffect(() => {
+    if (esAlDia) marcarSeccion('aldia');
+  }, [esAlDia]);
   const fijado = esAlDia && estaFijado(pub);
 
   return (

@@ -80,6 +80,8 @@ import {
   esEncuesta,
 } from '@/lib/aldia';
 import PreguntaDelDia from '@/components/PreguntaDelDia';
+import { marcarSeccion } from '@/lib/audiencia';
+import TarjetaSorteo from '@/components/TarjetaSorteo';
 import { imagenLigera } from '@/lib/conexion';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
@@ -964,6 +966,7 @@ export default function RutasScreen() {
   const abrirModalNuevaRuta = async () => {
     // Modo Mirón: cualquiera puede llenar el pedido; la cuenta se pide al enviarlo
     setModalNuevo(true);
+    marcarSeccion('mototaxis');
     await cargarBorradorRuta();
     detectarUbicacion(true);
   };
@@ -1912,6 +1915,9 @@ export default function RutasScreen() {
                 </Text>
               </Pressable>
             )}
+
+          {/* 🎁 Sorteo o promo de la semana (solo si el Admin lo activó) */}
+          {!viajeActivo && <TarjetaSorteo />}
 
             {!esChofer && (tarjetasProductos.length > 0 || novedadesMural.length > 0) && (
               <View style={{ marginBottom: 10 }}>

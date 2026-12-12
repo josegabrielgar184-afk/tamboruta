@@ -51,6 +51,7 @@ import { pedirMotivoYReportar } from '@/lib/reportes';
 import { contieneTextoProhibido } from '@/lib/textoMural';
 import { compartirPublicacion } from '@/lib/compartir';
 import PreguntaDelDia from '@/components/PreguntaDelDia';
+import { marcarSeccion } from '@/lib/audiencia';
 import { imagenLigera } from '@/lib/conexion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 import {
@@ -386,6 +387,9 @@ export default function MuralScreen() {
   const miTemaEnRevision = misTemasAlDia.find((p) => p.estado === 'en_revision');
   const temasFijados = todasPublicaciones.filter((p) => estaFijado(p));
   const enAlDia = vista === CATEGORIA_AL_DIA;
+  useEffect(() => {
+    if (enAlDia) marcarSeccion('aldia');
+  }, [enAlDia]);
   const nombreRevisor = perfil?.nombre || storeUser?.nombre || 'Staff';
 
   const subirFotoDesdeGaleria = async () => {

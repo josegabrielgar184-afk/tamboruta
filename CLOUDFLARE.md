@@ -9,8 +9,9 @@ Dirección: **https://tamboruta.pages.dev**
 | `wrangler.toml` | Nombre del proyecto (`tamboruta`) y carpeta que se publica (`dist`) |
 | `functions/t/[id].js` | Vista previa de avisos y temas compartidos (`/t/<id>`) |
 | `functions/tienda/[vendedorId].js` | Vista previa de tiendas compartidas (`/tienda/<id>`) |
+| `functions/vista/[tipo]/[archivo].js` | Foto de la tarjeta desde nuestro dominio (`/vista/t/<id>.jpg`): JPG real 1200×630, caché 24 h |
 | `functions/_lib/vistaPrevia.js` | Lee Firestore (como invitado), arma og:title / og:image y entrega la app |
-| `public/_routes.json` | La función SOLO corre en `/t/*` y `/tienda/*`; todo lo demás es estático (gratis e ilimitado) |
+| `public/_routes.json` | La función SOLO corre en `/t/*`, `/tienda/*` y `/vista/*`; todo lo demás es estático (gratis e ilimitado) |
 | `public/_headers` | Caché correcta para `sw.js`, `manifest.json`, `_expo/static`, íconos y tarjetas |
 | `public/og/*.jpg` | Tarjetas de marca (1200×630, ~50 KB) para avisos sin foto y tiendas sin productos con foto |
 
@@ -46,13 +47,17 @@ Compila la web y la sube a producción (`--branch main`).
 
 - Facebook: https://developers.facebook.com/tools/debug/ → pega un enlace `/t/...` →
   "Volver a extraer" (Facebook guarda la tarjeta en caché; esto la refresca).
-- WhatsApp: escribe el enlace en un chat (sin enviar) y espera unos segundos.
+- WhatsApp: escribe el enlace en un chat (sin enviar) y espera unos segundos. WhatsApp guarda
+  la vista previa de cada enlace: si ya lo compartiste sin foto, prueba agregando `&v=2` al final.
 - La cabecera `X-TamboRuta-Vista-Previa: foto | tarjeta` indica qué imagen se usó.
+- Abre `https://tamboruta.pages.dev/vista/t/<id>.jpg`: debe verse la foto. La cabecera
+  `X-TamboRuta-Imagen` dice `cloudinary-good`, `cloudinary-eco` (la buena pesaba > 300 KB) o
+  `respaldo` (sin foto o Cloudinary no respondió).
 
 ## Límites del plan gratis
 
 - Archivos estáticos: gratis e ilimitados.
-- La función (`/t/*`, `/tienda/*`): 100 000 ejecuciones por día, compartidas con Workers.
+- La función (`/t/*`, `/tienda/*`, `/vista/*`): 100 000 ejecuciones por día, compartidas con Workers.
 - Cada aviso o tienda se guarda 5 minutos en caché para no gastar lecturas de Firestore.
 
 ## Dejar Vercel (cuando todo funcione en Cloudflare)

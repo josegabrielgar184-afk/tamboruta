@@ -13,6 +13,7 @@ import {
 } from '@/lib/aldia';
 import { guardarRutaRetorno } from '@/lib/navegacion';
 import { marcarPasoEmbudo } from '@/lib/embudo';
+import { marcarSeccion } from '@/lib/audiencia';
 
 /**
  * 📊 La pregunta de hoy: votar en 1 toque y ver los resultados al instante.
@@ -77,6 +78,7 @@ export default function PreguntaDelDia({
     try {
       const r = await votarEncuesta(pub.id, uid, indice);
       setMiVoto(r);
+      if (r) marcarSeccion('encuesta');
     } catch {
       setMiVoto(previa);
       setAjuste({});

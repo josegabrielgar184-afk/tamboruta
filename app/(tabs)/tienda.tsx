@@ -80,6 +80,7 @@ import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 import { imagenLigera } from '@/lib/conexion';
 import { useWhatsappNegocio, whatsappNegocio } from '@/lib/contactoPrivado';
+import { marcarSeccion } from '@/lib/audiencia';
 
 interface Producto {
   id: string;
@@ -192,6 +193,10 @@ export default function TiendaScreen() {
   const [configPagos, setConfigPagos] = useState<any>(null);
   const [tiendasInfo, setTiendasInfo] = useState<Record<string, any>>({});
   const uid = user?.uid || auth.currentUser?.uid;
+  // 📊 Qué buscan: entrada a Tienda (1 vez por celular y por día)
+  useEffect(() => {
+    marcarSeccion('tienda');
+  }, []);
 
   useEffect(() => {
     if (!uid) return;

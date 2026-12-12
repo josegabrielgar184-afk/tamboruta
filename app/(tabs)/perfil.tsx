@@ -411,8 +411,9 @@ export default function PerfilScreen() {
     return () => unsubSol();
   }, [tieneAccesoPanel]);
 
+  // 🔒 Cobros (pagos y Flash): solo el Super Admin
   useEffect(() => {
-    if (!tieneAccesoPanel) return;
+    if (!esSuperAdmin) return;
     const unsub = onSnapshot(
       query(collection(db, "solicitudes_membresia"), where("estado", "==", "pendiente")),
       (snap) => {
@@ -425,10 +426,10 @@ export default function PerfilScreen() {
       }
     );
     return () => unsub();
-  }, [tieneAccesoPanel]);
+  }, [esSuperAdmin]);
 
   useEffect(() => {
-    if (!tieneAccesoPanel) return;
+    if (!esSuperAdmin) return;
     const mesActual = getFechaPeruHoy().slice(0, 7);
     const unsub = onSnapshot(
       query(collection(db, "solicitudes_membresia"), where("estado", "==", "aprobada")),
@@ -440,10 +441,10 @@ export default function PerfilScreen() {
       }
     );
     return () => unsub();
-  }, [tieneAccesoPanel]);
+  }, [esSuperAdmin]);
 
   useEffect(() => {
-    if (!tieneAccesoPanel) return;
+    if (!esSuperAdmin) return;
     const unsub = onSnapshot(
       query(collection(db, "mural"), where("tipo", "==", "flash"), where("estado", "==", "pendiente")),
       (snap) => {
@@ -456,7 +457,7 @@ export default function PerfilScreen() {
       }
     );
     return () => unsub();
-  }, [tieneAccesoPanel]);
+  }, [esSuperAdmin]);
 
   useEffect(() => {
     if (!tieneAccesoPanel) return;
@@ -494,7 +495,8 @@ export default function PerfilScreen() {
     (u: any) => u.rol === "chofer" && u.estadoVerificacion === "pendiente"
   );
   // DNI y fotos vienen de verificaciones/{uid}; si es una cuenta antigua, del documento público
-  const verificacionesPendientes = useVerificacionesPendientes(tieneAccesoPanel);
+  // DNI y fotos: solo el Super Admin (firestore.rules)
+  const verificacionesPendientes = useVerificacionesPendientes(esSuperAdmin);
   const choferesPendientesConDatos = choferesPendientes.map((ch: any) => {
     const v = verificacionesPendientes[ch.id];
     return {

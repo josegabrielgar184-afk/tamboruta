@@ -1,5 +1,9 @@
 {
   "version": 1,
-  "include": ["/t/*", "/tienda/*"],
+  "include": [
+    "/t/*",
+    "/tienda/*",
+    "/vista/*"
+  ],
   "exclude": []
 }

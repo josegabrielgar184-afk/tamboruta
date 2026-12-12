@@ -11,6 +11,7 @@ import { ModalVersion, OfflineBanner, useConnectividad } from '@/components/Moda
 import { tomarRutaRetorno } from '@/lib/navegacion';
 import { registrarServiceWorker } from '@/lib/notificaciones';
 import { registrarVisitaUnica } from '@/lib/visitas';
+import { configurarAudiencia } from '@/lib/audiencia';
 import { esUsuarioStaff } from '@/lib/admin';
 import '../global.css';
 
@@ -85,6 +86,11 @@ export default function RootLayout() {
   useEffect(() => {
     if (!inicializado) return;
     registrarVisitaUnica({ esStaff: esUsuarioStaff(user), conSesion: Boolean(user) });
+    // 🟢 Conectados ahora + duración de sesión (máx. 1 escritura cada 3 min; el staff no se cuenta)
+    configurarAudiencia(
+      user ? { uid: (user as any).uid, nombre: (user as any).nombre, rol: (user as any).rol } : null,
+      esUsuarioStaff(user)
+    );
   }, [inicializado, user]);
 
   // Registrar visita por sesión una sola vez cuando ya cargó el estado de sesión (sin contar al staff)

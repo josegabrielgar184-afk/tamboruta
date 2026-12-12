@@ -37,6 +37,8 @@ import {
   totalVotosEncuesta,
 } from '@/lib/aldia';
 import { guardarCentral, whatsappPe } from '@/lib/contacto';
+import { guardarSorteo, sorteoVigente, type SorteoSemana } from '@/lib/sorteo';
+import { useDatosVerificados } from '@/hooks/useCuentasVerificadas';
 
 /**
  * Panel Admin → "⛈️ Pueblo".
@@ -74,6 +76,7 @@ export default function PanelPueblo({
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
       {puedeMural && <EditorPregunta autor={autor} />}
       {puedeAlerta && <EditorAlerta autor={autor} />}
+      {esSuperAdmin && <EditorSorteo autor={autor} />}
       {esSuperAdmin && <EditorCentral autor={autor} />}
       {esSuperAdmin && <EditorServicios autor={autor} />}
       {!esSuperAdmin && (
@@ -227,6 +230,137 @@ function EditorPregunta({ autor }: { autor: string }) {
       <Pressable onPress={publicar} disabled={guardando} style={[s.btnGrande, { backgroundColor: '#1d4ed8' }, guardando && { opacity: 0.6 }]}>
         {guardando ? <ActivityIndicator color="#fff" /> : <Text style={s.btnGrandeTxt}>Publicar pregunta</Text>}
       </Pressable>
+    </View>
+  );
+}
+
+/** 🎁 Sorteo o promo de la semana: texto corto + tienda VERIFICADA que lo auspicia */
+function EditorSorteo({ autor }: { autor: string }) {
+  const tiendas = useDatosVerificados('tienda');
+  const [actual, setActual] = useState<SorteoSemana | null>(null);
+  const [texto, setTexto] = useState('');
+  const [tiendaUid, setTiendaUid] = useState('');
+  const [dias, setDias] = useState(7);
+  const [guardando, setGuardando] = useState(false);
+
+  useEffect(() => {
+    getDoc(doc(db, 'configuracion', 'sorteo'))
+      .then((d) => {
+        if (!d.exists()) return;
+        const x = d.data() as SorteoSemana;
+        setActual(x);
+        setTexto(x.texto || '');
+        setTiendaUid(x.tiendaUid || '');
+      })
+      .catch(() => {});
+  }, []);
+
+  const lista = Array.from(tiendas.entries())
+    .map(([uid, t]) => ({ uid, nombre: String(t.nombreTienda || t.nombre || 'Tienda') }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const elegida = lista.find((t) => t.uid === tiendaUid);
+
+  const guardar = async (activo: boolean) => {
+    if (activo) {
+      if (texto.trim().length < 8) {
+        aviso('Falta el texto', 'Escribe el premio o la promo en una frase corta.');
+        return;
+      }
+      if (!elegida) {
+        aviso('Falta la tienda', 'Elige la tienda verificada que auspicia.');
+        return;
+      }
+    }
+    setGuardando(true);
+    try {
+      await guardarSorteo(
+        {
+          activo,
+          texto: texto || actual?.texto || '',
+          tiendaUid: elegida?.uid || actual?.tiendaUid || '',
+          tiendaNombre: elegida?.nombre || actual?.tiendaNombre || '',
+          dias,
+        },
+        autor
+      );
+      const nuevo = { ...(actual || ({} as SorteoSemana)), activo };
+      setActual(nuevo);
+      aviso(
+        activo ? 'Sorteo publicado' : 'Sorteo apagado',
+        activo ? 'Ya aparece en la portada de la app.' : 'Ya no se muestra en la app.'
+      );
+    } catch (e) {
+      aviso('Error', errorPermiso(e));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const vigente = sorteoVigente(actual);
+
+  return (
+    <View style={s.caja}>
+      <Text style={s.titulo}>🎁 Sorteo o promo de la semana</Text>
+      <Text style={s.sub}>
+        Una frase corta en la portada para que los vecinos entren seguido. Solo con tiendas 🛡️ verificadas.
+      </Text>
+      {vigente && (
+        <View style={s.activa}>
+          <Text style={s.activaTxt}>🟢 En la app: {actual?.texto} · {actual?.tiendaNombre}</Text>
+        </View>
+      )}
+      <Text style={s.label}>Premio o promo (máx. 120 letras)</Text>
+      <TextInput
+        value={texto}
+        onChangeText={setTexto}
+        placeholder="Ej: Sorteamos un balón de gas entre quienes compren esta semana"
+        placeholderTextColor="#9ca3af"
+        maxLength={120}
+        multiline
+        style={[s.input, { minHeight: 60, textAlignVertical: 'top' }]}
+      />
+      <Text style={s.label}>Tienda que auspicia</Text>
+      {lista.length === 0 ? (
+        <Text style={s.sub}>Aún no hay tiendas verificadas. Verifica una en Cuentas.</Text>
+      ) : (
+        <View style={s.chips}>
+          {lista.map((t) => (
+            <Pressable
+              key={t.uid}
+              onPress={() => setTiendaUid(t.uid)}
+              style={[s.chip, tiendaUid === t.uid && s.chipActivo]}
+            >
+              <Text style={[s.chipTxt, tiendaUid === t.uid && { color: '#fff' }]}>🛡️ {t.nombre}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <Text style={s.label}>Cuántos días</Text>
+      <View style={s.chips}>
+        {[3, 7, 14].map((d) => (
+          <Pressable key={d} onPress={() => setDias(d)} style={[s.chip, dias === d && s.chipActivo]}>
+            <Text style={[s.chipTxt, dias === d && { color: '#fff' }]}>{d} días</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Pressable
+          onPress={() => guardar(true)}
+          disabled={guardando}
+          style={[s.btnGrande, { flex: 1, backgroundColor: '#a21caf' }, guardando && { opacity: 0.6 }]}
+        >
+          {guardando ? <ActivityIndicator color="#fff" /> : <Text style={s.btnGrandeTxt}>Publicar</Text>}
+        </Pressable>
+        {vigente && (
+          <Pressable
+            onPress={() => guardar(false)}
+            disabled={guardando}
+            style={[s.btnGrande, { flex: 1, backgroundColor: '#6b7280' }]}
+          >
+            <Text style={s.btnGrandeTxt}>Apagar</Text>
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }

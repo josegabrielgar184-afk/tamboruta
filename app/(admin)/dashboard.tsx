@@ -70,6 +70,8 @@ import { URL_INVITACION_TIKTOK, URL_INVITACION_WHATSAPP } from '@/lib/productos'
 import { consultaAlDiaPorRevisar } from '@/lib/aldia';
 import { invalidarCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import PanelPueblo from '@/components/admin/PanelPueblo';
+import PanelAudiencia from '@/components/admin/PanelAudiencia';
+import { leerConectados } from '@/lib/audiencia';
 import { leerContactosDelMes } from '@/lib/contacto';
 import { ORIGENES_EMBUDO, PASOS_EMBUDO, leerEmbudo, valorEmbudo, type DatosEmbudo } from '@/lib/embudo';
 import {
@@ -215,6 +217,8 @@ export default function AdminDashboardScreen() {
   const [cargandoPulso, setCargandoPulso] = useState(false);
   // Visitantes únicos reales (1 celular = 1 visita al día, sin contar al staff)
   const [visitas, setVisitas] = useState<ResumenVisitas | null>(null);
+  // 🟢 Conectados ahora (presencia de los últimos 10 min)
+  const [conectadosAhora, setConectadosAhora] = useState<{ cuentas: number; invitados: number } | null>(null);
   // 🚪 Embudo: dónde se cae el vecino entre "llegó" y "hizo algo"
   const [embudo, setEmbudo] = useState<{ hoy: DatosEmbudo; semana: DatosEmbudo } | null>(null);
   const [verEmbudoSemana, setVerEmbudoSemana] = useState(false);
@@ -281,11 +285,14 @@ export default function AdminDashboardScreen() {
   const tieneAcceso = Boolean(user && (esRolAdmin(user.rol) || esSuperAdmin || esAyudante));
 
   // DNI y fotos de choferes pendientes: verificaciones/{uid} (ya no en usuarios/{uid})
-  const verificacionesPendientes = useVerificacionesPendientes(tieneAcceso);
+  // DNI y fotos: solo el Super Admin (firestore.rules)
+  const verificacionesPendientes = useVerificacionesPendientes(tieneAcceso && esSuperAdmin);
 
   const permisosUser = (user as any)?.permisos || {};
-  const puedeMembresias = esSuperAdmin || permisosUser.aprobarMembresias !== false;
-  const puedeFlash = esSuperAdmin || permisosUser.aprobarFlash !== false;
+  // 🔒 Cobros (pagos de planes y Flash): solo el Super Admin. Ayudantes: reportes, Al Día y alerta.
+  const puedeMembresias = esSuperAdmin;
+  const puedeFlash = esSuperAdmin;
+  const puedeReportes = esSuperAdmin || permisosUser.revisarReportes !== false;
 
   useEffect(() => {
     AsyncStorage.getItem('tamboruta_despacho_temporal_activo').then((val) => {
@@ -426,7 +433,9 @@ export default function AdminDashboardScreen() {
       collection(db, 'solicitudes_membresia'),
       where('estado', '==', 'pendiente')
     );
-    const unsubMem = onSnapshot(
+    const sinPermiso = () => {};
+    if (!esSuperAdmin) setLoading(false);
+    const unsubMem = !esSuperAdmin ? sinPermiso : onSnapshot(
       qMem,
       (snap) => {
         const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
@@ -447,7 +456,7 @@ export default function AdminDashboardScreen() {
       collection(db, 'solicitudes_membresia'),
       where('estado', '==', 'aprobada')
     );
-    const unsubPagos = onSnapshot(qPagos, (snap) => {
+    const unsubPagos = !esSuperAdmin ? sinPermiso : onSnapshot(qPagos, (snap) => {
       const lista = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as any) }))
         .filter((p) => !p.mesContable || p.mesContable === mesActual);
@@ -459,7 +468,7 @@ export default function AdminDashboardScreen() {
       where('tipo', '==', 'flash'),
       where('estado', '==', 'pendiente')
     );
-    const unsubFlash = onSnapshot(qFlash, (snap) => {
+    const unsubFlash = !esSuperAdmin ? sinPermiso : onSnapshot(qFlash, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       if (hayNuevos(prevFlashCount, lista.length, snap.metadata.fromCache)) {
         scheduleNotification(
@@ -556,7 +565,8 @@ export default function AdminDashboardScreen() {
       unsubEnc();
       unsubSoporte();
     };
-  }, [tieneAcceso]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tieneAcceso, esSuperAdmin]);
 
   // 📞 Contactos medidos del mes (llamadas, central y WhatsApp de tiendas). ≤ 31 lecturas:
   // se cargan al abrir el panel y con "↻ Actualizar", no cada 5 minutos.
@@ -610,6 +620,9 @@ export default function AdminDashboardScreen() {
       obtenerResumenVisitas().catch(() => null),
     ]);
     setVisitas(resumenVisitas);
+    leerConectados()
+      .then((c) => setConectadosAhora({ cuentas: c.cuentas.length, invitados: c.invitados }))
+      .catch(() => setConectadosAhora(null));
     leerEmbudo()
       .then(setEmbudo)
       .catch(() => setEmbudo(null));
@@ -987,8 +1000,7 @@ export default function AdminDashboardScreen() {
           rol: 'moderador',
           esAyudante: true,
           permisos: {
-            aprobarMembresias: true,
-            aprobarFlash: true,
+            revisarReportes: true,
             moderarMural: true,
             // ⛈️ Alerta del Pueblo: solo si el Super Admin lo autoriza (Equipo → interruptor)
             alertaPueblo: false,
@@ -996,7 +1008,7 @@ export default function AdminDashboardScreen() {
         });
         mostrarAlerta(
           'Ayudante asignado',
-          `${targetUser.nombre} ahora puede ayudarte a revisar pagos y Mural (sin acceso a tu QR Yape).`
+          `${targetUser.nombre} ahora puede revisar reportes y aprobar temas de Al Día. Cobros, planes, central y Yape siguen siendo solo tuyos.`
         );
       }
     } catch (e: any) {
@@ -1006,14 +1018,10 @@ export default function AdminDashboardScreen() {
 
   const togglePermisoAyudante = async (
     targetUser: any,
-    clave: 'aprobarMembresias' | 'aprobarFlash' | 'moderarMural' | 'alertaPueblo'
+    clave: 'revisarReportes' | 'moderarMural' | 'alertaPueblo'
   ) => {
     if (!esSuperAdmin) return;
-    const actuales = targetUser.permisos || {
-      aprobarMembresias: true,
-      aprobarFlash: true,
-      moderarMural: true,
-    };
+    const actuales = targetUser.permisos || { revisarReportes: true, moderarMural: true, alertaPueblo: false };
     // alertaPueblo solo vale si es true explícito (firestore.rules); el resto, si no es false
     const valorActual = clave === 'alertaPueblo' ? actuales[clave] === true : actuales[clave] !== false;
     await updateDoc(doc(db, 'usuarios', targetUser.id), {
@@ -1271,24 +1279,24 @@ export default function AdminDashboardScreen() {
   const soporteSinAtender = mensajesSoporte.filter((m) => !m.atendido && !m.eliminado).length;
   const pestanasAdmin: { id: AdminTab; etiqueta: string; color: string; urgente?: boolean }[] = [
     { id: 'despacho', etiqueta: `🛵 Despacho (${solicitudesAbiertas.length})`, color: '#16a34a' },
-    {
-      id: 'membresias',
+    ...(esSuperAdmin ? [{
+      id: 'membresias' as AdminTab,
       etiqueta: `💳 Pagos (${solicitudesMembresia.length})`,
       color: '#059669',
       urgente: solicitudesMembresia.length > 0,
     },
     {
-      id: 'flash',
+      id: 'flash' as AdminTab,
       etiqueta: `⚡ Flash (${solicitudesFlash.length})`,
       color: '#d97706',
       urgente: solicitudesFlash.length > 0,
-    },
-    {
-      id: 'alertas',
+    }] : []),
+    ...(puedeReportes ? [{
+      id: 'alertas' as AdminTab,
       etiqueta: `🚨 Alertas (${alertasPendientes.length})`,
       color: '#dc2626',
       urgente: alertasPendientes.length > 0,
-    },
+    }] : []),
     { id: 'equipo', etiqueta: `👥 Cuentas (${choferesPendientes.length})`, color: '#111827' },
     {
       id: 'soporte',
@@ -1371,7 +1379,9 @@ export default function AdminDashboardScreen() {
               {esSuperAdmin ? 'Super Admin 👑' : 'Panel de Ayudante 🛡️'}
             </Text>
             <Text style={{ color: '#6b7280', fontSize: 12 }}>
-              Despacho temporal, métricas reales, pagos y alertas
+              {esSuperAdmin
+                ? 'Despacho temporal, métricas reales, pagos y alertas'
+                : 'Reportes, Al Día y despacho · 🔒 cobros y planes: solo Super Admin'}
             </Text>
           </View>
         </View>
@@ -1401,6 +1411,21 @@ export default function AdminDashboardScreen() {
             <Text style={estilosPanel.pulsoSub}>
               {alDiaPorRevisar > 0 ? 'por revisar · toca aquí' : 'nada por revisar'}
             </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setTab('metricas')}
+            style={[estilosPanel.pulsoCard, { backgroundColor: '#f0fdf4', borderColor: '#86efac' }]}
+          >
+            <Text style={estilosPanel.pulsoTitulo}>🟢 Conectados ahora</Text>
+            <Text style={estilosPanel.pulsoNumero}>
+              {conectadosAhora ? conectadosAhora.cuentas + conectadosAhora.invitados : '–'}
+            </Text>
+            <Text style={estilosPanel.pulsoSub}>
+              {conectadosAhora
+                ? `${conectadosAhora.cuentas} con cuenta · ${conectadosAhora.invitados} invitados`
+                : 'últimos 10 min'}
+            </Text>
+            <Text style={[estilosPanel.pulsoSub, { color: '#15803d', fontWeight: '800' }]}>Ver audiencia ›</Text>
           </Pressable>
           <View style={[estilosPanel.pulsoCard, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
             <Text style={estilosPanel.pulsoTitulo}>👀 Visitantes únicos</Text>
@@ -2366,17 +2391,19 @@ export default function AdminDashboardScreen() {
                               Suspender 7 días
                             </Text>
                           </Pressable>
-                          <Pressable
-                            onPress={() =>
-                              sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, 'permanente', rep.id)
-                            }
-                            style={estiloBotonSancion('#dc2626')}
-                          >
-                            <Ban color="#fff" size={13} />
-                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                              Bloquear cuenta
-                            </Text>
-                          </Pressable>
+                          {esSuperAdmin && (
+                            <Pressable
+                              onPress={() =>
+                                sancionarUsuario(rep.acusadoUid, rep.acusadoNombre, 'permanente', rep.id)
+                              }
+                              style={estiloBotonSancion('#dc2626')}
+                            >
+                              <Ban color="#fff" size={13} />
+                              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                                Bloquear cuenta
+                              </Text>
+                            </Pressable>
+                          )}
                         </>
                       )}
                     </View>
@@ -2388,7 +2415,7 @@ export default function AdminDashboardScreen() {
         </ScrollView>
       ) : tab === 'equipo' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
-          {choferesPendientes.length > 0 && (
+          {esSuperAdmin && choferesPendientes.length > 0 && (
             <View style={{ marginBottom: 18 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
                 <ShieldCheck color="#b45309" size={18} />
@@ -2532,11 +2559,7 @@ export default function AdminDashboardScreen() {
             const esMod = Boolean(u.esAyudante || u.rol === 'moderador');
             const plan = estadoPlan(u);
             const procesando = cuentaProcesando === u.id;
-            const perms = u.permisos || {
-              aprobarMembresias: true,
-              aprobarFlash: true,
-              moderarMural: true,
-            };
+            const perms = u.permisos || { revisarReportes: true, moderarMural: true, alertaPueblo: false };
 
             return (
               <View
@@ -2592,7 +2615,7 @@ export default function AdminDashboardScreen() {
                 </View>
 
                 {/* Cobranza rápida: estado del plan y renovación en 1 toque */}
-                {esCuentaCobrable(u) && !esMod && (
+                {esSuperAdmin && esCuentaCobrable(u) && !esMod && (
                   <View style={{ marginTop: 4 }}>
                     <View style={[estilosPanel.etiquetaPlan, { backgroundColor: plan.fondo }]}>
                       <Text style={{ color: plan.color, fontWeight: '900', fontSize: 14 }}>
@@ -2686,7 +2709,7 @@ export default function AdminDashboardScreen() {
                       {estaBloqueado(u) ? ` · 🚫 Sancionado ${textoBloqueo(u)}` : ''}
                     </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                      {(u.rol === 'tienda' || u.rol === 'chofer') && (
+                      {esSuperAdmin && (u.rol === 'tienda' || u.rol === 'chofer') && (
                         <Pressable
                           onPress={() => alternarVerificacion(u)}
                           style={estiloBotonSancion(esCuentaVerificada(u) ? '#f3f4f6' : '#ecfdf5')}
@@ -2723,17 +2746,19 @@ export default function AdminDashboardScreen() {
                               Suspender 7 días
                             </Text>
                           </Pressable>
-                          <Pressable
-                            onPress={() =>
-                              sancionarUsuario(u.id, u.nombreTienda || u.nombre, 'permanente')
-                            }
-                            style={estiloBotonSancion('#dc2626')}
-                          >
-                            <Ban color="#fff" size={13} />
-                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                              Bloquear
-                            </Text>
-                          </Pressable>
+                          {esSuperAdmin && (
+                            <Pressable
+                              onPress={() =>
+                                sancionarUsuario(u.id, u.nombreTienda || u.nombre, 'permanente')
+                              }
+                              style={estiloBotonSancion('#dc2626')}
+                            >
+                              <Ban color="#fff" size={13} />
+                              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                                Bloquear
+                              </Text>
+                            </Pressable>
+                          )}
                         </>
                       )}
                     </View>
@@ -2752,6 +2777,10 @@ export default function AdminDashboardScreen() {
                     <Text style={{ fontSize: 12, fontWeight: '800', color: '#065f46' }}>
                       Tareas habilitadas para este ayudante:
                     </Text>
+                    <Text style={{ fontSize: 11, color: '#6b7280' }}>
+                      🔒 Siempre solo tuyo: pagos y planes, Flash, verificación y DNI, central de WhatsApp, Yape
+                      oficial y bloqueos permanentes.
+                    </Text>
                     <View
                       style={{
                         flexDirection: 'row',
@@ -2759,10 +2788,12 @@ export default function AdminDashboardScreen() {
                         alignItems: 'center',
                       }}
                     >
-                      <Text style={{ fontSize: 13, color: '#374151' }}>Aprobar Membresías</Text>
+                      <Text style={{ fontSize: 13, color: '#374151', flex: 1, paddingRight: 8 }}>
+                        🚨 Revisar reportes (estafas primero) y sancionar hasta 7 días
+                      </Text>
                       <Switch
-                        value={Boolean(perms.aprobarMembresias)}
-                        onValueChange={() => togglePermisoAyudante(u, 'aprobarMembresias')}
+                        value={perms.revisarReportes !== false}
+                        onValueChange={() => togglePermisoAyudante(u, 'revisarReportes')}
                       />
                     </View>
                     <View
@@ -2772,22 +2803,11 @@ export default function AdminDashboardScreen() {
                         alignItems: 'center',
                       }}
                     >
-                      <Text style={{ fontSize: 13, color: '#374151' }}>Aprobar Flash 24h (S/ 3)</Text>
+                      <Text style={{ fontSize: 13, color: '#374151', flex: 1, paddingRight: 8 }}>
+                        🔥 Aprobar temas de Al Día y limpiar el Mural
+                      </Text>
                       <Switch
-                        value={Boolean(perms.aprobarFlash)}
-                        onValueChange={() => togglePermisoAyudante(u, 'aprobarFlash')}
-                      />
-                    </View>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ fontSize: 13, color: '#374151' }}>Limpiar avisos del Mural</Text>
-                      <Switch
-                        value={Boolean(perms.moderarMural)}
+                        value={perms.moderarMural !== false}
                         onValueChange={() => togglePermisoAyudante(u, 'moderarMural')}
                       />
                     </View>
@@ -2943,6 +2963,8 @@ export default function AdminDashboardScreen() {
         />
       ) : tab === 'metricas' ? (
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 60 }}>
+          {/* 👥 Audiencia real: conectados, nuevos vs recurrentes, duración, ranking y qué buscan */}
+          <PanelAudiencia />
           <View
             style={{
               flexDirection: 'row',

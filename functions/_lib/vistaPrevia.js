@@ -7,6 +7,13 @@
  *   og:title (titular real) · og:description · og:image (foto comprimida < 300 KB vía Cloudinary)
  * Luego entrega la MISMA app de siempre: el vecino la usa igual que antes.
  *
+ * La foto NO se enlaza directo a Cloudinary: og:image apunta a /vista/<tipo>/<id>.jpg (mismo
+ * dominio, JPG real, 1200×630). Así WhatsApp/Facebook siempre reciben un image/jpeg rápido:
+ *  - se "precalienta" mientras el robot lee el HTML (Cloudinary genera la versión 1200×630 la
+ *    primera vez y eso puede tardar más de lo que espera WhatsApp),
+ *  - queda en la caché de Cloudflare 24 h, y
+ *  - lleva ?v=<huella de la foto>: si la foto cambia, WhatsApp pide la nueva.
+ *
  * - Sin login: Firestore aplica las reglas como a un invitado (solo avisos publicados y tiendas).
  * - Caché de 5 minutos por aviso/tienda para no gastar lecturas de Firestore.
  * - Si algo falla, se entrega la app normal con la tarjeta genérica de TamboRuta (nunca se rompe).
@@ -68,16 +75,31 @@ function campos(fields) {
 }
 
 /**
- * Foto de Cloudinary lista para tarjeta: 1200×630, JPG, calidad "eco" (normalmente 60–200 KB,
- * por debajo de los ~300 KB que tolera WhatsApp). Otras URLs no se usan (podrían pesar mucho).
+ * Foto de Cloudinary lista para tarjeta: JPG REAL (f_jpg, nunca f_auto/WebP), 1200×630 recortada.
+ * calidad 'good' (por defecto) o 'eco' (respaldo si la buena pesa más de lo que tolera WhatsApp).
+ * Otras URLs (fuera de Cloudinary) no se usan: podrían pesar mucho o no ser JPG.
  */
-function imagenTarjeta(url) {
+export function imagenTarjeta(url, calidad = 'good') {
   const u = String(url || '');
   if (!u.includes('res.cloudinary.com') || !u.includes('/image/upload/')) return null;
   const [antes, despues] = u.split('/image/upload/');
+  // Quita transformaciones previas (p. ej. f_auto,q_auto,w_900) antes de la versión v123…
   const sinTransformar = despues.replace(/^([a-z]{1,3}_[^/]+\/)+(?=v\d+\/)/, '');
-  return `${antes}/image/upload/c_fill,g_center,w_1200,h_630,q_auto:eco,f_jpg/${sinTransformar}`;
+  // Si la foto original no es .jpg, se pide la misma ruta terminada en .jpg (Cloudinary convierte)
+  const comoJpg = sinTransformar.replace(/\.(webp|png|jpe?g|heic|heif|avif|gif)$/i, '') + '.jpg';
+  return `${antes}/image/upload/f_jpg,q_auto:${calidad},w_1200,h_630,c_fill,g_center/${comoJpg}`;
 }
+
+/** Huella corta de un texto (para ?v= de la imagen) */
+export function huella(t) {
+  let h = 5381;
+  const s = String(t || '');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+const MAX_BYTES_WHATSAPP = 300 * 1024;
+const OPCIONES_CACHE_IMAGEN = { cf: { cacheEverything: true, cacheTtl: 86400 } };
 
 async function conCache(clave, cargar) {
   const cache = caches.default;
@@ -142,6 +164,7 @@ async function tarjetaTema(id, origen) {
     ? ETIQUETA_TEMA[pub.tema] || '🔥 AL DÍA'
     : ETIQUETA_CATEGORIA[pub.categoria] || '📢 AVISO';
   const foto = imagenTarjeta(pub.fotoUrl);
+  const respaldo = `/og/${IMAGEN_CATEGORIA[pub.categoria] || 'general'}.jpg`;
   if (pub.encuesta && pub.encuesta.pregunta) {
     const ops = Array.isArray(pub.encuesta.opciones) ? pub.encuesta.opciones.join(' · ') : '';
     return {
@@ -149,6 +172,8 @@ async function tarjetaTema(id, origen) {
       descripcion: `${recortar(ops, 90)} — Vota en 1 toque en TamboRuta y mira los resultados.`,
       imagen: `${origen}/og/aldia.jpg`,
       conFoto: false,
+      fotoOriginal: null,
+      respaldo: '/og/aldia.jpg',
     };
   }
   return {
@@ -156,8 +181,12 @@ async function tarjetaTema(id, origen) {
     descripcion: esAlDia
       ? 'Lo que pasa hoy en CP3 y Tambo · Míralo, reacciona y comenta en TamboRuta.'
       : `${recortar(pub.descripcion, 140)} · Publicado por un vecino en TamboRuta.`,
-    imagen: foto || `${origen}/og/${IMAGEN_CATEGORIA[pub.categoria] || 'general'}.jpg`,
+    imagen: foto
+      ? `${origen}/vista/t/${encodeURIComponent(id)}.jpg?v=${huella(pub.fotoUrl)}`
+      : `${origen}${respaldo}`,
     conFoto: Boolean(foto),
+    fotoOriginal: foto ? pub.fotoUrl : null,
+    respaldo,
   };
 }
 
@@ -181,8 +210,12 @@ async function tarjetaTienda(uid, origen) {
   return {
     titulo: `${recortar(datos.nombre, 60)}${sello} | TamboRuta`,
     descripcion: `${donde}Mira sus productos${datos.producto ? ` (${recortar(datos.producto, 40)} y más)` : ''} y pide en pocos toques.`,
-    imagen: foto || `${origen}/og/tienda.jpg`,
+    imagen: foto
+      ? `${origen}/vista/tienda/${encodeURIComponent(uid)}.jpg?v=${huella(datos.foto)}`
+      : `${origen}/og/tienda.jpg`,
     conFoto: Boolean(foto),
+    fotoOriginal: foto ? datos.foto : null,
+    respaldo: '/og/tienda.jpg',
   };
 }
 
@@ -230,6 +263,13 @@ export async function responderConVistaPrevia(context, tipo, id) {
   }
   if (!tarjeta) return app;
 
+  // Mientras el robot lee el HTML, Cloudinary ya genera la foto 1200×630 (y queda en caché)
+  if (tarjeta.fotoOriginal && context.waitUntil) {
+    context.waitUntil(
+      fetch(imagenTarjeta(tarjeta.fotoOriginal, 'good'), OPCIONES_CACHE_IMAGEN).catch(() => null)
+    );
+  }
+
   const urlCanonica = `${url.origin}${url.pathname}`;
   const etiquetas = etiquetasHead(tarjeta, urlCanonica);
 
@@ -247,4 +287,70 @@ export async function responderConVistaPrevia(context, tipo, id) {
   headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
   headers.set('X-TamboRuta-Vista-Previa', tarjeta.conFoto ? 'foto' : 'tarjeta');
   return new Response(respuesta.body, { status: 200, headers });
+}
+
+// ---------------------------------------------------------------------------
+// /vista/<t|tienda>/<id>.jpg → la foto de la tarjeta, servida desde nuestro dominio
+// ---------------------------------------------------------------------------
+async function traerJpg(url) {
+  if (!url) return null;
+  try {
+    const r = await fetch(url, OPCIONES_CACHE_IMAGEN);
+    const tipo = r.headers.get('Content-Type') || '';
+    if (!r.ok || !tipo.startsWith('image/jpeg')) return null;
+    const bytes = await r.arrayBuffer();
+    return bytes.byteLength > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function respuestaImagen(cuerpo, origenImagen, extra = {}) {
+  return new Response(cuerpo, {
+    status: 200,
+    headers: {
+      'Content-Type': 'image/jpeg',
+      // La foto real: 1 día. El respaldo de marca: 5 min (si Cloudinary falló, que se reintente pronto)
+      'Cache-Control': origenImagen === 'respaldo' ? 'public, max-age=300' : 'public, max-age=86400',
+      'X-TamboRuta-Imagen': origenImagen,
+      ...extra,
+    },
+  });
+}
+
+export async function responderImagen(context, tipo, archivo) {
+  const { request, env } = context;
+  FIRESTORE = env.FIRESTORE_PRUEBA || FIRESTORE_REAL;
+  const url = new URL(request.url);
+  const id = String(archivo || '').replace(/\.jpe?g$/i, '');
+  const respaldoGeneral = '/og/general.jpg';
+  let tarjeta = null;
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    try {
+      tarjeta = tipo === 'tienda' ? await tarjetaTienda(id, url.origin) : await tarjetaTema(id, url.origin);
+    } catch {
+      tarjeta = null;
+    }
+  }
+
+  if (tarjeta && tarjeta.fotoOriginal) {
+    // 1) Calidad buena; 2) si pesa más de ~300 KB (WhatsApp la ignora), la versión liviana
+    let bytes = await traerJpg(imagenTarjeta(tarjeta.fotoOriginal, 'good'));
+    let calidad = 'good';
+    if (!bytes || bytes.byteLength > MAX_BYTES_WHATSAPP) {
+      const eco = await traerJpg(imagenTarjeta(tarjeta.fotoOriginal, 'eco'));
+      if (eco) {
+        bytes = eco;
+        calidad = 'eco';
+      }
+    }
+    if (bytes) {
+      return respuestaImagen(bytes, `cloudinary-${calidad}`, { 'Content-Length': String(bytes.byteLength) });
+    }
+  }
+
+  // Sin foto o Cloudinary no respondió: tarjeta de marca (JPG estático de 1200×630)
+  const ruta = (tarjeta && tarjeta.respaldo) || respaldoGeneral;
+  const estatico = await env.ASSETS.fetch(new Request(new URL(ruta, url), request));
+  return respuestaImagen(estatico.body, 'respaldo');
 }

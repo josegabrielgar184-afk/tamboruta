@@ -234,12 +234,21 @@ service cloud.firestore {
         && request.resource.data.calificacionTotal <= total + 5;
     }
 
-    // Ayudantes: pueden aprobar/suspender, pero NO crear admins ni tocar permisos
+    // Ayudantes (Panel Admin → Equipo): SOLO sanciones temporales (máx. 8 días) por reportes.
+    // Planes, cobros, verificación, roles y permisos: solo el Super Admin.
+    function sancionTemporalOk() {
+      let limite = ahoraMs() + 8 * 24 * 60 * 60 * 1000;
+      let nuevo = request.resource.data.get('bloqueadoHasta', 0);
+      let previo = resource.data.get('bloqueadoHasta', 0);
+      return !clavesCambiadas().hasAny(['bloqueadoHasta'])
+        || (nuevo is number && nuevo <= limite && (!(previo is number) || previo <= limite));
+    }
+
     function edicionStaffOk() {
       return isSuperAdmin() || (
-        isStaff()
-        && !clavesCambiadas().hasAny(['esSuperAdmin', 'esAyudante', 'permisos', 'rolAnterior'])
-        && (!clavesCambiadas().hasAny(['rol']) || request.resource.data.rol in rolesPublicos())
+        staffPuede('revisarReportes')
+        && clavesCambiadas().hasOnly(['bloqueadoHasta', 'sancionadoPor', 'strikes'])
+        && sancionTemporalOk()
       );
     }
 
@@ -353,10 +362,11 @@ service cloud.firestore {
             || request.resource.data.dniNumero.matches('^[0-9]{8}$'));
     }
 
+    // DNI y fotos: solo el dueño y el Super Admin (los ayudantes no los ven)
     match /verificaciones/{userId} {
-      allow read: if isOwner(userId) || isStaff();
+      allow read: if isOwner(userId) || isSuperAdmin();
 
-      allow create: if verificacionSinImagenes() && (isStaff() || (
+      allow create: if verificacionSinImagenes() && (isSuperAdmin() || (
         isOwner(userId)
         && request.resource.data.uid == userId
         && request.resource.data.get('estado', 'pendiente') == 'pendiente'
@@ -364,7 +374,7 @@ service cloud.firestore {
       ));
 
       // El dueño puede reenviar su postulación (vuelve a 'pendiente'), nunca autoaprobarse
-      allow update: if verificacionSinImagenes() && (isStaff() || (
+      allow update: if verificacionSinImagenes() && (isSuperAdmin() || (
         isOwner(userId)
         && request.resource.data.get('estado', 'pendiente') == 'pendiente'
         && !clavesCambiadas().hasAny(['uid', 'revisadoPor', 'revisadoEn', 'motivoRechazo'])
@@ -598,7 +608,11 @@ service cloud.firestore {
         && request.resource.data.nombre.size() > 0
         && request.resource.data.nombre.size() <= 120;
 
-      allow update: if isStaff() || (
+      // Ayudantes: pueden ocultar o editar un producto, nunca plan ni promociones pagadas (Flash)
+      allow update: if isSuperAdmin() || (
+        isStaff()
+        && !clavesCambiadas().hasAny(['tiendaUid', 'tiendaPlan', 'estadoPromocion', 'flash', 'flashExpiraEn'])
+      ) || (
         signedIn()
         && resource.data.tiendaUid == myUid()
         && request.resource.data.tiendaUid == myUid()
@@ -671,10 +685,13 @@ service cloud.firestore {
       // Solicitudes Flash (voucher, titular, operación): solo su autor y el staff.
       // (Comparaciones directas de campos para que Firestore pueda validar las CONSULTAS:
       //  where('tipo','==','comunidad') + where('estado','==','abierta') y where('creadorUid','==',uid))
+      // Ayudantes: todo lo de la comunidad (temas en revisión incluidos); las solicitudes
+      // Flash (voucher de pago) solo el Super Admin.
       allow read: if (resource.data.tipo == 'comunidad' && resource.data.estado == 'abierta')
         || (signedIn() && resource.data.creadorUid == myUid())
         || (signedIn() && resource.data.autorUid == myUid())
-        || isStaff();
+        || (isStaff() && resource.data.tipo == 'comunidad')
+        || isSuperAdmin();
 
       allow create: if signedIn() && noBloqueado() && (
         (
@@ -709,7 +726,8 @@ service cloud.firestore {
         )
       );
 
-      allow update: if staffPuede('aprobarFlash') || staffPuede('moderarMural')
+      allow update: if isSuperAdmin()
+        || (staffPuede('moderarMural') && resource.data.get('tipo', '') == 'comunidad')
         // El autor de un aviso normal solo edita su texto/foto (nunca un tema de Al Día ya revisado)
         || (
           signedIn()
@@ -738,11 +756,13 @@ service cloud.firestore {
           && cambioDeComentarioValido(pubId)
         );
 
-      allow delete: if staffPuede('moderarMural') || (
-        signedIn()
-        && resource.data.get('tipo', '') == 'comunidad'
-        && resource.data.creadorUid == myUid()
-      );
+      allow delete: if isSuperAdmin()
+        || (staffPuede('moderarMural') && resource.data.get('tipo', '') == 'comunidad')
+        || (
+          signedIn()
+          && resource.data.get('tipo', '') == 'comunidad'
+          && resource.data.creadorUid == myUid()
+        );
 
       match /comentarios/{comentarioId} {
         allow read: if true;
@@ -831,15 +851,16 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // solicitudes_membresia/{id} — comprobantes de pago (solo el admin aprueba)
     // -------------------------------------------------------------------------
+    // 💳 Cobros: solo el Super Admin (los ayudantes no ven vouchers ni aprueban pagos)
     match /solicitudes_membresia/{solId} {
-      allow read: if isStaff() || (signedIn() && resource.data.uid == myUid());
+      allow read: if isSuperAdmin() || (signedIn() && resource.data.uid == myUid());
 
       allow create: if signedIn()
         && request.resource.data.uid == myUid()
         && request.resource.data.estado == 'pendiente'
         && !request.resource.data.keys().hasAny(['revisadoPor', 'aprobadoEn', 'aprobadoPor']);
 
-      allow update, delete: if staffPuede('aprobarMembresias');
+      allow update, delete: if isSuperAdmin();
     }
 
     // Colección antigua de app/planes.tsx (ya redirige a Perfil): solo lectura del staff
@@ -876,7 +897,9 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['resueltoPor', 'resueltoEn', 'revisadoPor', 'sancion'])
         && prioridadReporteValida();
 
-      allow update, delete: if isStaff();
+      // Ayudantes con el permiso "Revisar reportes" (activo por defecto)
+      allow update: if staffPuede('revisarReportes');
+      allow delete: if isSuperAdmin();
     }
 
     // -------------------------------------------------------------------------
@@ -1009,7 +1032,8 @@ service cloud.firestore {
       allow create: if fecha.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$')
         && dispositivoId.matches('^[a-z0-9]{16,40}$')
         && request.resource.data.keys().hasOnly(
-             ['fecha', 'origen', 'registrado', 'plataforma', 'instalada', 'creadoEn'])
+             ['fecha', 'nuevo', 'origen', 'registrado', 'plataforma', 'instalada', 'creadoEn'])
+        && request.resource.data.get('nuevo', false) is bool
         && request.resource.data.fecha == fecha
         && request.resource.data.origen in ['wa', 'fb', 'tt', 'app', 'directo']
         && request.resource.data.registrado is bool
@@ -1020,6 +1044,39 @@ service cloud.firestore {
 
       // Nadie edita ni borra visitas (el Super Admin puede limpiar si hace falta)
       allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // presencia/{id} — "🟢 Conectados ahora" y ranking semanal (lib/audiencia.ts)
+    //   {uid}             → cuenta: nombre, rol, ultimaActividad, semanas.{sAAAA_WW}.{seg,ses,dias}
+    //   inv_{dispositivo} → invitado: solo ultimaActividad
+    // Cada uno escribe su propio documento (máx. 1 vez cada 3 min); solo el staff lo lee.
+    // -------------------------------------------------------------------------
+    function presenciaValida(presId) {
+      let d = request.resource.data;
+      return d.ultimaActividad == request.time
+        && (
+          (
+            signedIn()
+            && presId == myUid()
+            && d.tipo == 'cuenta'
+            && d.keys().hasOnly(['tipo', 'nombre', 'rol', 'ultimaActividad', 'semanas'])
+            && d.get('nombre', '') is string && d.get('nombre', '').size() <= 60
+            && d.get('rol', '') is string && d.get('rol', '').size() <= 20
+            && d.get('semanas', {}) is map && d.get('semanas', {}).size() <= 200
+          )
+          || (
+            presId.matches('^inv_[a-z0-9]{16,40}$')
+            && d.tipo == 'invitado'
+            && d.keys().hasOnly(['tipo', 'ultimaActividad'])
+          )
+        );
+    }
+
+    match /presencia/{presId} {
+      allow read: if isStaff();
+      allow create, update: if presenciaValida(presId);
       allow delete: if isSuperAdmin();
     }
 

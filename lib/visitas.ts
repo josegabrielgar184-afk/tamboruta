@@ -101,6 +101,26 @@ function generarId(): string {
   return id;
 }
 
+const CLAVE_PRIMER_DIA = 'tr_primer_dia';
+
+/**
+ * Día de la primera visita de este celular. Si ya tenía identificador (venía de antes de
+ * medir esto), cuenta como recurrente ("antes"). Llamar ANTES de crear el identificador.
+ */
+async function diaPrimeraVisita(fecha: string): Promise<string> {
+  const guardado = await leer(CLAVE_PRIMER_DIA);
+  if (guardado) return guardado;
+  const yaVenia = Boolean((await leer(CLAVE_ID)) || (await leer(CLAVE_ULTIMO_DIA)));
+  const dia = yaVenia ? 'antes' : fecha;
+  await guardar(CLAVE_PRIMER_DIA, dia);
+  return dia;
+}
+
+/** Identificador anónimo de este celular (lo usa "Conectados ahora" para los invitados). */
+export async function idDispositivo(): Promise<string> {
+  return obtenerIdDispositivo();
+}
+
 async function obtenerIdDispositivo(): Promise<string> {
   const guardado = await leer(CLAVE_ID);
   if (guardado && /^[a-z0-9]{16,40}$/.test(guardado)) return guardado;
@@ -167,9 +187,12 @@ export async function registrarVisitaUnica(opciones: {
 
     if ((await leer(CLAVE_ULTIMO_DIA)) === fecha) return;
 
+    // 🆕 vs 🔄: ¿es el primer día de este celular en TamboRuta?
+    const primerDia = await diaPrimeraVisita(fecha);
     const id = await obtenerIdDispositivo();
     await setDoc(doc(db, 'visitas_diarias', fecha, 'dispositivos', id), {
       fecha,
+      nuevo: primerDia === fecha,
       origen: ORIGEN_INICIAL,
       registrado: opciones.conSesion,
       plataforma: plataformaActual(),
