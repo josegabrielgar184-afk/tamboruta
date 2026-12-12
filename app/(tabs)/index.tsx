@@ -66,6 +66,7 @@ import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 import { useModoLiviano } from '@/lib/conexion';
+import { abrirWhatsApp, mensajeCentral, registrarContacto, useCentralWhatsApp } from '@/lib/contacto';
 import {
   CATEGORIA_AL_DIA,
   estaFijado,
@@ -542,6 +543,28 @@ export default function RutasScreen() {
   const esClienteOtienda =
     rolActual === 'pasajero' || rolActual === 'cliente' || rolActual === 'tienda';
   const disponibilidadCP3 = obtenerDisponibilidadParadero(motosEnLinea.length);
+  // 📲 Central de mototaxis por WhatsApp: solo si no hay choferes conectados y el Admin la configuró
+  const central = useCentralWhatsApp();
+  const ofrecerCentral = Boolean(central) && motosEnLinea.length === 0;
+  const pedirACentral = (conDatosDelFormulario: boolean) => {
+    if (!central) return;
+    registrarContacto('central_whatsapp');
+    const zona = perfil?.caserio || storeUser?.caserio || '';
+    abrirWhatsApp(
+      central.whatsapp,
+      mensajeCentral(
+        conDatosDelFormulario
+          ? {
+              origen: origenTexto || zona,
+              destino,
+              precio,
+              modalidad: modalidadViaje,
+              nombre: perfil?.nombre || storeUser?.nombre,
+            }
+          : { origen: zona, nombre: perfil?.nombre || storeUser?.nombre }
+      )
+    );
+  };
 
   const planChofer = (perfil?.plan || 'plata').toLowerCase();
   const retrasoSegundosChofer =
@@ -1958,6 +1981,11 @@ export default function RutasScreen() {
               Pedir mototaxi
             </Text>
           </Pressable>
+          {ofrecerCentral && (
+            <Pressable onPress={() => pedirACentral(false)} style={styles.btnCentral}>
+              <Text style={styles.btnCentralTxt}>📲 No hay motos conectadas · Pedir por WhatsApp</Text>
+            </Pressable>
+          )}
         </View>
       )}
 
@@ -2696,7 +2724,7 @@ export default function RutasScreen() {
                   onChangeText={setPrecio}
                   placeholder="Otro monto"
                   keyboardType="numeric"
-                  style={[styles.input, { flex: 1, textAlign: 'center', fontWeight: '800' }]}
+                  style={[styles.input, { flex: 1, minWidth: 0, textAlign: 'center', fontWeight: '800' }]}
                 />
                 <Pressable
                   onPress={() => ajustarPrecio(1)}
@@ -2840,6 +2868,20 @@ export default function RutasScreen() {
                   Al enviar te pediremos entrar con tu cuenta. Lo que elegiste queda guardado.
                 </Text>
               ) : null}
+              {ofrecerCentral && (
+                <View style={styles.cajaCentral}>
+                  <Text style={styles.cajaCentralTxt}>
+                    Ahora no hay motos conectadas en la app. Puedes pedir igual (avisamos apenas se
+                    conecten) o escribir a la central:
+                  </Text>
+                  <Pressable onPress={() => pedirACentral(true)} style={styles.btnCentralLleno}>
+                    <Text style={styles.btnCentralLlenoTxt}>📲 Pedir por WhatsApp a la central</Text>
+                  </Pressable>
+                  <Text style={styles.cajaCentralNota}>
+                    Va con tu recojo, destino y precio ya escritos.
+                  </Text>
+                </View>
+              )}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -3622,6 +3664,37 @@ const styles = StyleSheet.create({
   },
   novedadCardFlash: { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
   novedadCardMural: { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  btnCentral: {
+    marginTop: 8,
+    borderWidth: 1.5,
+    borderColor: '#16a34a',
+    backgroundColor: '#f0fdf4',
+    borderRadius: 14,
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+  },
+  btnCentralTxt: { color: '#166534', fontWeight: '800', fontSize: 13, textAlign: 'center' },
+  cajaCentral: {
+    marginTop: 14,
+    backgroundColor: '#f0fdf4',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+  },
+  cajaCentralTxt: { fontSize: 13, color: '#166534', fontWeight: '600', lineHeight: 18 },
+  btnCentralLleno: {
+    marginTop: 10,
+    backgroundColor: '#16a34a',
+    minHeight: 50,
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  btnCentralLlenoTxt: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  cajaCentralNota: { fontSize: 11, color: '#15803d', textAlign: 'center', marginTop: 6 },
   avisoLiviano: {
     marginHorizontal: 20,
     marginBottom: 8,

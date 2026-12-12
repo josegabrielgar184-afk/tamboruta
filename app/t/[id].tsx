@@ -499,6 +499,7 @@ const s = StyleSheet.create({
   filaComentar: { flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'flex-end' },
   input: {
     flex: 1,
+    minWidth: 0,
     minHeight: 44,
     maxHeight: 110,
     borderWidth: 1,

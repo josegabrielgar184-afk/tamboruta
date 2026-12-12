@@ -70,6 +70,7 @@ import { URL_INVITACION_TIKTOK, URL_INVITACION_WHATSAPP } from '@/lib/productos'
 import { consultaAlDiaPorRevisar } from '@/lib/aldia';
 import { invalidarCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import PanelPueblo from '@/components/admin/PanelPueblo';
+import { leerContactosDelMes } from '@/lib/contacto';
 import { ORIGENES_EMBUDO, PASOS_EMBUDO, leerEmbudo, valorEmbudo, type DatosEmbudo } from '@/lib/embudo';
 import {
   DIAS_PRUEBA_GRATIS,
@@ -555,6 +556,19 @@ export default function AdminDashboardScreen() {
       unsubEnc();
       unsubSoporte();
     };
+  }, [tieneAcceso]);
+
+  // 📞 Contactos medidos del mes (llamadas, central y WhatsApp de tiendas). ≤ 31 lecturas:
+  // se cargan al abrir el panel y con "↻ Actualizar", no cada 5 minutos.
+  const [contactosMes, setContactosMes] = useState<Awaited<ReturnType<typeof leerContactosDelMes>> | null>(null);
+  const cargarContactos = () => {
+    leerContactosDelMes()
+      .then(setContactosMes)
+      .catch(() => setContactosMes(null));
+  };
+  useEffect(() => {
+    if (tieneAcceso) cargarContactos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tieneAcceso]);
 
   // Pulso del pueblo: cuenta en el servidor (sin descargar documentos) lo creado hoy y en 7 días
@@ -1279,7 +1293,7 @@ export default function AdminDashboardScreen() {
       urgente: soporteSinAtender > 0,
     },
     { id: 'metricas', etiqueta: '📊 Métricas', color: '#0d9488' },
-    { id: 'pueblo', etiqueta: '⛈️ Alerta y teléfonos', color: '#b91c1c' },
+    { id: 'pueblo', etiqueta: '⛈️ Central, alerta y teléfonos', color: '#b91c1c' },
     ...(esSuperAdmin ? [{ id: 'config' as AdminTab, etiqueta: '🔑 Mi QR', color: '#7c3aed' }] : []),
   ];
 
@@ -1419,6 +1433,25 @@ export default function AdminDashboardScreen() {
               <Text style={estilosPanel.pulsoBotonMiniTxt}>🎵 Enlace TikTok</Text>
             </Pressable>
           </View>
+          <View style={[estilosPanel.pulsoCard, { backgroundColor: '#eff6ff', borderColor: '#93c5fd' }]}>
+            <Text style={estilosPanel.pulsoTitulo}>📞 Contactos hoy</Text>
+            <Text style={estilosPanel.pulsoNumero}>
+              {contactosMes
+                ? contactosMes.hoy.llamada_chofer + contactosMes.hoy.central_whatsapp + contactosMes.hoy.whatsapp_tienda
+                : '–'}
+            </Text>
+            <Text style={estilosPanel.pulsoSub}>
+              📞 chofer {contactosMes?.hoy.llamada_chofer ?? '–'} · 📲 central{' '}
+              {contactosMes?.hoy.central_whatsapp ?? '–'} · 💬 tiendas {contactosMes?.hoy.whatsapp_tienda ?? '–'}
+            </Text>
+            <Text style={estilosPanel.pulsoSub}>
+              Mes: {contactosMes
+                ? contactosMes.porTipo.llamada_chofer +
+                  contactosMes.porTipo.central_whatsapp +
+                  contactosMes.porTipo.whatsapp_tienda
+                : '–'}
+            </Text>
+          </View>
           <View style={estilosPanel.pulsoCard}>
             <Text style={estilosPanel.pulsoTitulo}>📲 App instalada</Text>
             <Text style={estilosPanel.pulsoNumero}>{visitas?.hoyApp ?? '–'}</Text>
@@ -1445,7 +1478,10 @@ export default function AdminDashboardScreen() {
             </Text>
           </View>
           <Pressable
-            onPress={cargarPulso}
+            onPress={() => {
+              cargarPulso();
+              cargarContactos();
+            }}
             disabled={cargandoPulso}
             style={[estilosPanel.pulsoCard, { justifyContent: 'center', alignItems: 'center', minWidth: 76 }]}
           >
@@ -2562,6 +2598,9 @@ export default function AdminDashboardScreen() {
                     <Text style={{ fontSize: 12, color: '#6b7280', marginTop: 6 }}>
                       Plan: {ETIQUETA_PLAN[u.plan || 'gratis'] || u.plan}
                       {u.rol === 'tienda' ? ` · Flash disponibles: ${u.flashGratisMes || 0}` : ''}
+                      {u.rol === 'tienda' && contactosMes
+                        ? ` · 💬 ${contactosMes.porTienda[u.id] || 0} contactos este mes`
+                        : ''}
                       {typeof u.fechaVencimiento === 'number' && u.fechaVencimiento > 0
                         ? ` · Vence: ${new Date(u.fechaVencimiento).toLocaleDateString('es-PE')}`
                         : ''}

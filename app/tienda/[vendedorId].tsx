@@ -40,6 +40,7 @@ import { pedirMotivoYReportar } from '@/lib/reportes';
 import { SelloConfianza } from '@/components/SelloConfianza';
 import { guardarRutaRetorno } from '@/lib/navegacion';
 import { imagenLigera } from '@/lib/conexion';
+import { abrirWhatsApp, celularDePerfil, mensajeWhatsappTienda, registrarContacto, tiendaTieneWhatsappDirecto } from '@/lib/contacto';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 
 interface Producto {
@@ -305,6 +306,21 @@ export default function StoreProfileScreen() {
             <Text style={styles.productosCount}>
               {productos.length} producto{productos.length === 1 ? '' : 's'} en catálogo
             </Text>
+
+            {/* 💬 WhatsApp directo: solo tiendas verificadas con plan Plata u Oro vigente */}
+            {uid !== vendedorId && info && tiendaTieneWhatsappDirecto(info) && (
+              <Pressable
+                onPress={() => {
+                  const numero = celularDePerfil(info);
+                  if (!numero || !vendedorId) return;
+                  registrarContacto('whatsapp_tienda', vendedorId);
+                  abrirWhatsApp(numero, mensajeWhatsappTienda(info.nombreTienda || info.nombre || 'tienda'));
+                }}
+                style={[styles.btnContactar, { backgroundColor: '#16a34a' }]}
+              >
+                <Text style={styles.btnContactarTxt}>💬 WhatsApp directo</Text>
+              </Pressable>
+            )}
 
             {uid && uid !== vendedorId && (
               <Pressable onPress={() => contactarTienda()} style={styles.btnContactar}>

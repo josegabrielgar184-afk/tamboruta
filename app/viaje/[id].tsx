@@ -53,6 +53,7 @@ import { MapaViaje } from '@/components/MapaZona';
 import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import { SelloConfianza } from '@/components/SelloConfianza';
 import { reportarEstafaDirecto } from '@/lib/reportes';
+import { celularDePerfil, llamarA, registrarContacto } from '@/lib/contacto';
 
 const ZONA_DEFAULT = {
   latitude: -4.9268,
@@ -920,6 +921,24 @@ export default function ViajeChatScreen() {
             </Text>
           </View>
         </View>
+        {/* 📞 Solo el pasajero, solo durante el viaje (se oculta al finalizar o cancelar) */}
+        {!esChofer &&
+          info?.estado !== 'finalizado' &&
+          info?.estado !== 'cancelado' &&
+          celularDePerfil(perfilChofer) && (
+            <Pressable
+              onPress={() => {
+                const tel = celularDePerfil(perfilChofer);
+                if (!tel) return;
+                registrarContacto('llamada_chofer');
+                llamarA(tel);
+              }}
+              style={[styles.shareBtn, { backgroundColor: '#2563eb', marginRight: 6 }]}
+              accessibilityLabel="Llamar al chofer"
+            >
+              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>📞 Llamar</Text>
+            </Pressable>
+          )}
         {!esChofer && (
           <Pressable onPress={compartirViajeWhatsApp} style={styles.shareBtn}>
             <Share2 color="#fff" size={13} />

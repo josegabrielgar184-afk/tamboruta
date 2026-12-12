@@ -68,6 +68,14 @@ import { pedirMotivoYReportar } from '@/lib/reportes';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza';
 import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
+import { useDatosVerificados } from '@/hooks/useCuentasVerificadas';
+import {
+  abrirWhatsApp,
+  celularDePerfil,
+  mensajeWhatsappTienda,
+  registrarContacto,
+  tiendaTieneWhatsappDirecto,
+} from '@/lib/contacto';
 import { SelloMini } from '@/components/SelloConfianza';
 import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 import { imagenLigera } from '@/lib/conexion';
@@ -236,6 +244,19 @@ export default function TiendaScreen() {
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
   // 🛡️ Tiendas verificadas en persona por TamboRuta (una consulta compartida)
   const tiendasVerificadas = useCuentasVerificadas('tienda');
+  // 💬 Datos de tiendas verificadas (plan y celular) para el botón de WhatsApp directo
+  const datosTiendas = useDatosVerificados('tienda');
+  const whatsappDeTienda = (tiendaUid?: string) => {
+    const t = tiendaUid ? datosTiendas.get(tiendaUid) : null;
+    return t && tiendaTieneWhatsappDirecto(t) ? t : null;
+  };
+  const escribirPorWhatsapp = (prod: Producto) => {
+    const t = whatsappDeTienda(prod.tiendaUid);
+    const numero = t ? celularDePerfil(t) : null;
+    if (!t || !numero) return;
+    registrarContacto('whatsapp_tienda', prod.tiendaUid);
+    abrirWhatsApp(numero, mensajeWhatsappTienda(prod.tiendaNombre || t.nombreTienda || 'tienda', prod));
+  };
   const [soloVerificadas, setSoloVerificadas] = useState(false);
   const [busqueda, setBusqueda] = useState('');
 
@@ -769,7 +790,8 @@ export default function TiendaScreen() {
 
   const manejarClicPedirProducto = (prod: Producto, localAbierto: boolean) => {
     registrarMetrica('clic_reservar_tienda', esInvitado, false, rolMetrica);
-    if (!uid) {
+    // Sin cuenta: si la tienda tiene WhatsApp directo, abre el pedido igual (puede escribir sin registrarse)
+    if (!uid && !whatsappDeTienda(prod.tiendaUid)) {
       marcarPasoEmbudo('muro');
       router.push('/(auth)/login' as any);
       return;
@@ -1989,6 +2011,20 @@ export default function TiendaScreen() {
               </Text>
             )}
 
+            {/* 💬 Tiendas verificadas con plan Plata u Oro: consulta directa en 1 toque */}
+            {modalReserva && whatsappDeTienda(modalReserva.tiendaUid) ? (
+              <Pressable
+                onPress={() => modalReserva && escribirPorWhatsapp(modalReserva)}
+                style={styles.btnWhatsappTienda}
+                accessibilityLabel="Preguntar por WhatsApp a la tienda"
+              >
+                <Text style={styles.btnWhatsappTiendaTxt}>💬 Preguntar por WhatsApp</Text>
+                <Text style={styles.btnWhatsappTiendaSub}>
+                  🛡️ Tienda verificada · {uid ? 'o reserva aquí abajo' : 'sin crear cuenta'}
+                </Text>
+              </Pressable>
+            ) : null}
+
             <View
               style={{
                 backgroundColor: '#fef3c7',
@@ -2356,6 +2392,15 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 10,
   },
+  btnWhatsappTienda: {
+    backgroundColor: '#16a34a',
+    borderRadius: 14,
+    paddingVertical: 10,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  btnWhatsappTiendaTxt: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  btnWhatsappTiendaSub: { color: '#dcfce7', fontWeight: '700', fontSize: 11, marginTop: 2 },
   franjaSegura: {
     marginTop: 8,
     backgroundColor: '#ecfdf5',

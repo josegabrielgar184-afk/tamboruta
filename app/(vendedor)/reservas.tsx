@@ -46,6 +46,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { db, auth } from '@/lib/firebase';
 import { subirImagenStorage } from '@/lib/storage';
 import { useAuthStore } from '@/store/useAuthStore';
+import ContactosTienda from '@/components/ContactosTienda';
 import type { Usuario } from '@/types';
 import * as Haptics from 'expo-haptics';
 import { useSoundAlerta } from '@/hooks/useSoundAlerta';
@@ -650,6 +651,8 @@ export default function ReservasScreen() {
                   ))}
                 </View>
               )}
+            {/* 💬 Cuántos vecinos te contactaron por WhatsApp (o cómo activarlo) */}
+            <ContactosTienda perfil={perfil ? { ...perfil, rol: perfil.rol || 'tienda' } : null} uid={uid} />
             {/* 🛡️ Yape falso: la estafa más común contra tiendas */}
             <View style={styles.avisoYape}>
               <Text style={styles.avisoYapeTxt}>

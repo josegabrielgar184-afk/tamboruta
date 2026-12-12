@@ -28,6 +28,9 @@ import {
   type ServicioPueblo,
 } from '@/lib/serviciosPueblo';
 import { compartirAlertaWhatsApp } from '@/components/BannerAlerta';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { guardarCentral, whatsappPe } from '@/lib/contacto';
 
 /**
  * Panel Admin → "⛈️ Pueblo": publicar la alerta del pueblo y editar los Servicios del Pueblo.
@@ -50,9 +53,103 @@ function errorPermiso(e: any) {
 export default function PanelPueblo({ autor }: { autor: string }) {
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+      <EditorCentral autor={autor} />
       <EditorAlerta autor={autor} />
       <EditorServicios autor={autor} />
     </ScrollView>
+  );
+}
+
+/** 📲 Central de mototaxis: número de WhatsApp al que escriben cuando no hay choferes conectados */
+function EditorCentral({ autor }: { autor: string }) {
+  const [numero, setNumero] = useState('');
+  const [nombre, setNombre] = useState('Central TamboRuta');
+  const [activa, setActiva] = useState(true);
+  const [guardando, setGuardando] = useState(false);
+  const [cargado, setCargado] = useState(false);
+
+  useEffect(() => {
+    getDoc(doc(db, 'configuracion', 'central'))
+      .then((d) => {
+        if (d.exists()) {
+          const c = d.data() as any;
+          setNumero(String(c.whatsapp || '').replace(/^51/, ''));
+          setNombre(c.nombre || 'Central TamboRuta');
+          setActiva(c.activa !== false);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setCargado(true));
+  }, []);
+
+  const guardar = async () => {
+    if (activa && !whatsappPe(numero)) {
+      aviso('Número inválido', 'Escribe un celular de 9 números que empiece con 9.');
+      return;
+    }
+    setGuardando(true);
+    try {
+      await guardarCentral({ whatsapp: numero, nombre, activa }, autor);
+      aviso(
+        activa ? 'Central activa' : 'Central apagada',
+        activa
+          ? 'Cuando no haya choferes conectados, los vecinos verán "📲 Pedir por WhatsApp" con este número.'
+          : 'Ya no se mostrará el botón de WhatsApp de la central.'
+      );
+    } catch (e) {
+      aviso('Error', errorPermiso(e));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <View style={s.caja}>
+      <Text style={s.titulo}>📲 Central de mototaxis (WhatsApp)</Text>
+      <Text style={s.sub}>
+        Si no hay choferes conectados, los vecinos ven "Pedir por WhatsApp" con su recojo, destino y precio
+        ya escritos. Puedes atenderla tú y luego pasarla a un chofer líder o a un paradero.
+      </Text>
+      {!cargado ? (
+        <ActivityIndicator color="#059669" style={{ marginVertical: 10 }} />
+      ) : (
+        <>
+          <Text style={s.label}>Celular de WhatsApp</Text>
+          <TextInput
+            value={numero}
+            onChangeText={setNumero}
+            placeholder="9XX XXX XXX"
+            placeholderTextColor="#9ca3af"
+            keyboardType="phone-pad"
+            style={s.input}
+          />
+          <Text style={s.label}>Nombre que verán (opcional)</Text>
+          <TextInput
+            value={nombre}
+            onChangeText={setNombre}
+            placeholder="Central TamboRuta"
+            placeholderTextColor="#9ca3af"
+            maxLength={60}
+            style={s.input}
+          />
+          <View style={[s.chips, { marginTop: 12 }]}>
+            {(
+              [
+                { v: true, label: '🟢 Activa' },
+                { v: false, label: '⚪ Apagada' },
+              ] as const
+            ).map((o) => (
+              <Pressable key={o.label} onPress={() => setActiva(o.v)} style={[s.chip, activa === o.v && s.chipActivo]}>
+                <Text style={[s.chipTxt, activa === o.v && { color: '#fff' }]}>{o.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Pressable onPress={guardar} disabled={guardando} style={[s.btnGrande, guardando && { opacity: 0.6 }]}>
+            {guardando ? <ActivityIndicator color="#fff" /> : <Text style={s.btnGrandeTxt}>Guardar central</Text>}
+          </Pressable>
+        </>
+      )}
+    </View>
   );
 }
 
@@ -269,7 +366,7 @@ function EditorServicios({ autor }: { autor: string }) {
               placeholder="Teléfono"
               placeholderTextColor="#9ca3af"
               keyboardType="phone-pad"
-              style={[s.input, { flex: 1 }]}
+              style={[s.input, { flex: 1, minWidth: 0 }]}
             />
             <Pressable onPress={() => quitar(x.id)} style={s.btnQuitar}>
               <Text style={{ color: '#991b1b', fontWeight: '900' }}>Quitar</Text>

@@ -13,9 +13,12 @@ import { db } from '@/lib/firebase';
 type RolVerificable = 'tienda' | 'chofer';
 
 const VIGENCIA_MS = 5 * 60 * 1000;
-const cache: Record<RolVerificable, { ids: Set<string>; en: number; pendiente?: Promise<Set<string>> }> = {
-  tienda: { ids: new Set(), en: 0 },
-  chofer: { ids: new Set(), en: 0 },
+const cache: Record<
+  RolVerificable,
+  { ids: Set<string>; datos: Map<string, any>; en: number; pendiente?: Promise<Set<string>> }
+> = {
+  tienda: { ids: new Set(), datos: new Map(), en: 0 },
+  chofer: { ids: new Set(), datos: new Map(), en: 0 },
 };
 
 async function cargar(rol: RolVerificable): Promise<Set<string>> {
@@ -31,6 +34,7 @@ async function cargar(rol: RolVerificable): Promise<Set<string>> {
   )
     .then((snap) => {
       c.ids = new Set(snap.docs.map((d) => d.id));
+      c.datos = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...(d.data() as any) }]));
       c.en = Date.now();
       return c.ids;
     })
@@ -58,6 +62,16 @@ export function useCuentasVerificadas(rol: RolVerificable): Set<string> {
     };
   }, [rol]);
   return ids;
+}
+
+/**
+ * Datos de las cuentas verificadas (plan, vencimiento, celular…), por uid.
+ * Lo usa el botón "💬 WhatsApp directo" sin leer perfil por perfil.
+ */
+export function useDatosVerificados(rol: RolVerificable): Map<string, any> {
+  const ids = useCuentasVerificadas(rol);
+  // Se recalcula cuando cambia la lista de verificados
+  return ids.size >= 0 ? cache[rol].datos : new Map();
 }
 
 /** Para el panel Admin: fuerza a recargar la lista después de verificar o retirar un sello. */
