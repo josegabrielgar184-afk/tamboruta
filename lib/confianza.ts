@@ -11,6 +11,65 @@ export function esCuentaVerificada(perfil?: { estadoVerificacion?: string | null
   return perfil?.estadoVerificacion === 'verificado';
 }
 
+/**
+ * Qué revisó el equipo en persona al verificar (lo pone el Admin al dar el sello).
+ * Ej: { dni: true, local: true } para tiendas · { dni: true, placa: true } para choferes.
+ */
+export interface DetalleVerificacion {
+  dni?: boolean;
+  local?: boolean;
+  placa?: boolean;
+}
+
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+
+/** "DNI y local revisados · dic 2026" (vacío si no hay detalle guardado). */
+export function textoDetalleVerificacion(perfil?: {
+  verificacionDetalle?: DetalleVerificacion | null;
+  verificadoEn?: number | null;
+} | null): string {
+  const d = perfil?.verificacionDetalle || {};
+  const partes: string[] = [];
+  if (d.dni) partes.push('DNI');
+  if (d.local) partes.push('local');
+  if (d.placa) partes.push('placa');
+  let texto = '';
+  if (partes.length === 1) texto = `${partes[0]} revisado`;
+  else if (partes.length > 1)
+    texto = `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]} revisados`;
+  texto = texto.charAt(0).toUpperCase() + texto.slice(1);
+  const en = perfil?.verificadoEn;
+  if (typeof en === 'number' && en > 0) {
+    const f = new Date(en);
+    texto += `${texto ? ' · ' : 'Verificado en '}${MESES[f.getMonth()]} ${f.getFullYear()}`;
+  }
+  return texto;
+}
+
+/** Las 4 reglas de oro contra estafas (tarjeta "🛡️ Cómo no caer en estafas"). */
+export const REGLAS_ANTIESTAFA: { emoji: string; titulo: string; detalle: string }[] = [
+  {
+    emoji: '🙅',
+    titulo: 'No adelantes dinero',
+    detalle: 'Paga al recibir. Nadie de confianza te pide un adelanto por Yape para "separar" algo.',
+  },
+  {
+    emoji: '📲',
+    titulo: 'Revisa el Yape en TU app',
+    detalle: 'Una captura de pantalla se puede falsificar. Si vendes, confirma que el dinero llegó a tu Yape.',
+  },
+  {
+    emoji: '🛡️',
+    titulo: 'Busca el sello verde',
+    detalle: 'El equipo de TamboRuta visitó esa tienda o revisó ese chofer en persona. 👤 Vecino = sin verificar.',
+  },
+  {
+    emoji: '🚩',
+    titulo: 'Desconfía de lo regalado',
+    detalle: 'Precios muy bajos, apuro ("solo hoy") o "encontré tu mascota, yapéame el envío" son estafas típicas.',
+  },
+];
+
 /** true si el Admin suspendió o bloqueó la cuenta y la sanción sigue vigente. */
 export function estaBloqueado(perfil?: { bloqueadoHasta?: unknown } | null): boolean {
   const hasta = perfil?.bloqueadoHasta;

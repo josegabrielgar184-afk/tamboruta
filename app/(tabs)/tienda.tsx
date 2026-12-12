@@ -67,6 +67,9 @@ import {
 import { pedirMotivoYReportar } from '@/lib/reportes';
 import { marcarPasoEmbudo } from '@/lib/embudo';
 import { LIMITE_PENDIENTES, estaBloqueado, textoBloqueo } from '@/lib/confianza';
+import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
+import { SelloMini } from '@/components/SelloConfianza';
+import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 
 interface Producto {
   id: string;
@@ -230,6 +233,9 @@ export default function TiendaScreen() {
   const [noLeidosPorTienda, setNoLeidosPorTienda] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [categoriaSel, setCategoriaSel] = useState<string>('Todas');
+  // 🛡️ Tiendas verificadas en persona por TamboRuta (una consulta compartida)
+  const tiendasVerificadas = useCuentasVerificadas('tienda');
+  const [soloVerificadas, setSoloVerificadas] = useState(false);
   const [busqueda, setBusqueda] = useState('');
 
   const flashScrollRef = useRef<any>(null);
@@ -337,14 +343,25 @@ export default function TiendaScreen() {
   }, []);
 
   const busquedaNormalizada = normalizarTexto(busqueda);
-  const productosFiltrados = productos.filter((p) => {
+  const productosFiltrados = productos
+    .filter((p) => {
+    if (soloVerificadas && !tiendasVerificadas.has(p.tiendaUid)) return false;
     if (categoriaSel !== 'Todas' && normalizarCategoria(p.categoria) !== categoriaSel) return false;
     if (!busquedaNormalizada) return true;
     return (
       normalizarTexto(p.nombre).includes(busquedaNormalizada) ||
       normalizarTexto(p.tiendaNombre).includes(busquedaNormalizada)
     );
-  });
+  })
+    // A igual plan, primero las tiendas verificadas (el orden de llegada ya viene por plan y fecha)
+    .sort((a, b) => {
+      const pa = getPesoPlan(a.tiendaPlan);
+      const pb = getPesoPlan(b.tiendaPlan);
+      if (pa !== pb) return pb - pa;
+      const va = tiendasVerificadas.has(a.tiendaUid) ? 1 : 0;
+      const vb = tiendasVerificadas.has(b.tiendaUid) ? 1 : 0;
+      return vb - va;
+    });
 
   const flash = productosFiltrados.filter((p) => p.flash);
   const normales = productosFiltrados.filter((p) => !p.flash);
@@ -833,6 +850,7 @@ export default function TiendaScreen() {
             {item.tiendaNombre}
           </Text>
         </Pressable>
+        <SelloMini verificado={tiendasVerificadas.has(item.tiendaUid)} />
 
         {referenciaLocal ? (
           <Text style={{ fontSize: 10, color: '#6b7280', marginTop: 2 }} numberOfLines={1}>
@@ -1104,6 +1122,23 @@ export default function TiendaScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ paddingHorizontal: 20, alignItems: 'center' }}
         >
+          <Pressable
+            onPress={() => setSoloVerificadas((v) => !v)}
+            style={{
+              backgroundColor: soloVerificadas ? '#065f46' : '#ecfdf5',
+              paddingHorizontal: 14,
+              paddingVertical: 9,
+              borderRadius: 20,
+              marginRight: 8,
+              borderWidth: 1.5,
+              borderColor: soloVerificadas ? '#065f46' : '#6ee7b7',
+            }}
+            accessibilityLabel="Mostrar solo tiendas verificadas"
+          >
+            <Text style={{ fontWeight: '900', fontSize: 13, color: soloVerificadas ? '#fff' : '#065f46' }}>
+              🛡️ Solo verificadas
+            </Text>
+          </Pressable>
           {CATEGORIAS.map((cat) => {
             const activo = categoriaSel === cat;
             return (
@@ -1353,6 +1388,17 @@ export default function TiendaScreen() {
                 Catálogo General {categoriaSel !== 'Todas' ? `· ${categoriaSel}` : ''}
               </Text>
             </View>
+            <View style={styles.franjaSegura}>
+              <Text style={styles.franjaSeguraTxt}>
+                🛡️ Compra seguro: paga al recibir y no adelantes dinero, sobre todo a cuentas 👤 Vecino.
+              </Text>
+              <BotonComoNoCaer texto="Ver consejos" compacto />
+            </View>
+            {soloVerificadas && normales.length === 0 && flash.length === 0 ? (
+              <Text style={{ color: '#6b7280', fontSize: 13, marginTop: 8 }}>
+                Todavía no hay tiendas verificadas con productos en esta sección.
+              </Text>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
@@ -2309,6 +2355,16 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 10,
   },
+  franjaSegura: {
+    marginTop: 8,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  franjaSeguraTxt: { fontSize: 12, color: '#065f46', fontWeight: '700', lineHeight: 17 },
   btnReservar: {
     flex: 1,
     backgroundColor: '#059669',

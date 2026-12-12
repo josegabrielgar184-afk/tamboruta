@@ -68,6 +68,7 @@ import { esCorreoSuperAdmin } from '@/lib/admin';
 import { obtenerResumenVisitas, type ResumenVisitas } from '@/lib/visitas';
 import { URL_INVITACION_TIKTOK, URL_INVITACION_WHATSAPP } from '@/lib/productos';
 import { consultaAlDiaPorRevisar } from '@/lib/aldia';
+import { invalidarCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
 import { ORIGENES_EMBUDO, PASOS_EMBUDO, leerEmbudo, valorEmbudo, type DatosEmbudo } from '@/lib/embudo';
 import {
   DIAS_PRUEBA_GRATIS,
@@ -125,6 +126,9 @@ const ETIQUETA_REPORTE: Record<string, string> = {
   producto: '📦 REPORTE DE PRODUCTO',
   aviso_mural: '📢 REPORTE DE AVISO DEL MURAL',
   comentario_mural: '💬 REPORTE DE COMENTARIO',
+  tienda: '🏪 REPORTE DE TIENDA',
+  viaje_placa: '🚨 PLACA NO COINCIDE (posible suplantación)',
+  estafa_general: '🚨 INTENTO DE ESTAFA',
 };
 type AdminTab =
   | 'despacho'
@@ -479,7 +483,13 @@ export default function AdminDashboardScreen() {
 
     const unsubReportes = onSnapshot(collection(db, 'reportes'), (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-      lista.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      // 🚨 Estafas pendientes primero; luego lo más reciente
+      lista.sort((a, b) => {
+        const ea = a.prioridad === 'estafa' && a.estado !== 'resuelto' ? 1 : 0;
+        const eb = b.prioridad === 'estafa' && b.estado !== 'resuelto' ? 1 : 0;
+        if (ea !== eb) return eb - ea;
+        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+      });
       const pendientes = lista.filter((r) => r.estado !== 'resuelto');
       if (hayNuevos(prevAlertasCount, pendientes.length, snap.metadata.fromCache)) {
         scheduleNotification(
@@ -770,14 +780,27 @@ export default function AdminDashboardScreen() {
   const alternarVerificacion = async (u: any) => {
     const verificar = !esCuentaVerificada(u);
     try {
-      await updateDoc(doc(db, 'usuarios', u.id), {
-        estadoVerificacion: verificar ? 'verificado' : 'sin_verificar',
-      });
+      // Al dar el sello se guarda QUÉ se revisó en persona y CUÁNDO (se muestra a los vecinos)
+      const detalle = u.rol === 'chofer' ? { dni: true, placa: true } : { dni: true, local: true };
+      await updateDoc(
+        doc(db, 'usuarios', u.id),
+        verificar
+          ? {
+              estadoVerificacion: 'verificado',
+              verificadoEn: Date.now(),
+              verificacionDetalle: detalle,
+              verificadoPor: user?.nombre || 'Admin',
+            }
+          : { estadoVerificacion: 'sin_verificar', verificadoEn: null, verificacionDetalle: null }
+      );
+      invalidarCuentasVerificadas();
       mostrarAlerta(
         verificar ? 'Cuenta verificada' : 'Sello retirado',
         verificar
-          ? `${u.nombreTienda || u.nombre} ya muestra "🛡️ Verificado en la zona".`
-          : `${u.nombreTienda || u.nombre} vuelve a mostrarse como cuenta sin verificar.`
+          ? `${u.nombreTienda || u.nombre} ya muestra "🛡️ Verificado por TamboRuta" (${
+              u.rol === 'chofer' ? 'DNI y placa revisados' : 'DNI y local revisados'
+            }). Solo da el sello si lo revisaste EN PERSONA.`
+          : `${u.nombreTienda || u.nombre} vuelve a mostrarse como "👤 Vecino" (sin verificar).`
       );
     } catch {
       mostrarAlerta('Error', 'No se pudo cambiar la verificación.');
@@ -2161,6 +2184,24 @@ export default function AdminDashboardScreen() {
                     </Text>
                   </View>
 
+                  {rep.prioridad === 'estafa' && !estaResuelto ? (
+                    <Text
+                      style={{
+                        alignSelf: 'flex-start',
+                        backgroundColor: '#dc2626',
+                        color: '#fff',
+                        fontWeight: '900',
+                        fontSize: 11,
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 6,
+                        marginBottom: 6,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      🚨 ESTAFA · REVISAR PRIMERO
+                    </Text>
+                  ) : null}
                   <Text style={{ fontWeight: '800', fontSize: 15, color: '#111827' }}>
                     Usuario: {rep.acusadoNombre || rep.reportanteNombre || 'Usuario'}
                   </Text>

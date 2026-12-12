@@ -650,6 +650,13 @@ export default function ReservasScreen() {
                   ))}
                 </View>
               )}
+            {/* 🛡️ Yape falso: la estafa más común contra tiendas */}
+            <View style={styles.avisoYape}>
+              <Text style={styles.avisoYapeTxt}>
+                📲 Antes de entregar, revisa en TU app de Yape que el dinero llegó. Una captura de pantalla
+                se puede falsificar. Si te mandan una captura falsa, repórtalo con ⚑ en el chat.
+              </Text>
+            </View>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1219,6 +1226,15 @@ export default function ReservasScreen() {
 }
 
 const styles = StyleSheet.create({
+  avisoYape: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+  },
+  avisoYapeTxt: { fontSize: 12, color: '#92400e', fontWeight: '700', lineHeight: 17 },
   cajaSinLeer: {
     backgroundColor: '#fef2f2',
     borderWidth: 1.5,

@@ -20,7 +20,10 @@ export type TipoContenidoReportado =
   | 'producto'
   | 'aviso_mural'
   | 'comentario_mural'
-  | 'chat_tienda';
+  | 'chat_tienda'
+  | 'tienda'
+  | 'viaje_placa'
+  | 'estafa_general';
 
 export interface DatosReporte {
   tipo: TipoContenidoReportado;
@@ -42,7 +45,15 @@ const ETIQUETA_TIPO: Record<TipoContenidoReportado, string> = {
   aviso_mural: 'Aviso del Mural',
   comentario_mural: 'Comentario del Mural',
   chat_tienda: 'Chat de Tienda',
+  tienda: 'Tienda',
+  viaje_placa: 'Placa que no coincide',
+  estafa_general: 'Intento de estafa',
 };
+
+/** Los reportes de estafa van primero en el Panel Admin (🚨). */
+function esMotivoEstafa(motivo: string, tipo: TipoContenidoReportado): boolean {
+  return tipo === 'viaje_placa' || tipo === 'estafa_general' || /estaf|engañ|yape|adelant/i.test(motivo);
+}
 
 const MOTIVOS = ['Estafa o engaño', 'Ofensivo o inapropiado'] as const;
 
@@ -96,6 +107,7 @@ async function guardarReporte(datos: DatosReporte, motivoUsuario: string) {
     acusadoUid: datos.acusadoUid || 'desconocido',
     acusadoNombre: datos.acusadoNombre || 'Usuario',
     motivo: `${ETIQUETA_TIPO[datos.tipo]} · ${motivoUsuario}${resumen ? ` · "${resumen}"` : ''}`,
+    ...(esMotivoEstafa(motivoUsuario, datos.tipo) ? { prioridad: 'estafa' } : {}),
     estado: 'pendiente',
     createdAt: serverTimestamp(),
   });
@@ -141,4 +153,25 @@ export function pedirMotivoYReportar(datos: Omit<DatosReporte, 'reportanteUid'> 
     { text: MOTIVOS[1], onPress: () => void enviar(MOTIVOS[1]) },
     { text: 'Cancelar', style: 'cancel' },
   ]);
+}
+
+/**
+ * Reporte directo, sin preguntar el motivo (botones "⚑ Reportar estafa" y "La placa no coincide").
+ * Devuelve true si se guardó.
+ */
+export async function reportarEstafaDirecto(
+  datos: Omit<DatosReporte, 'reportanteUid'> & { reportanteUid?: string | null },
+  detalle: string
+): Promise<boolean> {
+  if (!datos.reportanteUid) {
+    avisar('Inicia sesión', 'Necesitas una cuenta para reportar. Así evitamos reportes falsos.');
+    return false;
+  }
+  try {
+    await guardarReporte({ ...datos, reportanteUid: datos.reportanteUid }, detalle.trim().slice(0, 300) || 'Estafa');
+    return true;
+  } catch {
+    avisar('Error', 'No se pudo enviar el reporte. Revisa tu señal.');
+    return false;
+  }
 }

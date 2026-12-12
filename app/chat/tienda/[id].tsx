@@ -104,7 +104,9 @@ export default function TiendaChatScreen() {
     <>
       <View style={styles.bannerSeguridad}>
         <Text style={styles.bannerTexto}>
-          🔒 Paga al recibir tu pedido. No envíes dinero a enlaces fuera de TamboRuta.
+          {soyLaTienda
+            ? '🔒 Confirma el pago en TU app de Yape antes de entregar: una captura se puede falsificar.'
+            : '🔒 Paga al recibir tu pedido. No adelantes dinero por Yape ni a enlaces fuera de TamboRuta.'}
         </Text>
       </View>
       {!soyLaTienda ? <SelloConfianza perfil={perfilTienda} compacto /> : null}

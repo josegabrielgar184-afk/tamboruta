@@ -51,6 +51,8 @@ import { useAuthStore } from '@/store/useAuthStore';
 import type { Usuario, Coordenada, ChatData, Mensaje } from '@/types';
 import { MapaViaje } from '@/components/MapaZona';
 import { URL_INVITACION_WHATSAPP } from '@/lib/productos';
+import { SelloConfianza } from '@/components/SelloConfianza';
+import { reportarEstafaDirecto } from '@/lib/reportes';
 
 const ZONA_DEFAULT = {
   latitude: -4.9268,
@@ -199,6 +201,63 @@ export default function ViajeChatScreen() {
   const destinoResueltoRef = useRef(false);
 
   const esChofer = user?.rol === 'chofer';
+
+  // 🛡️ Confirmación de placa: el pasajero ve el sello del chofer y confirma la placa antes de subir
+  const [perfilChofer, setPerfilChofer] = useState<any>(null);
+  const [placaConfirmada, setPlacaConfirmada] = useState(false);
+  const [placaReportada, setPlacaReportada] = useState(false);
+  const choferUidViaje = (chatData as any)?.choferUid as string | undefined;
+
+  useEffect(() => {
+    if (esChofer || !choferUidViaje) return;
+    let activo = true;
+    getDoc(doc(db, 'usuarios', choferUidViaje))
+      .then((d) => {
+        if (activo && d.exists()) setPerfilChofer(d.data());
+      })
+      .catch(() => {});
+    return () => {
+      activo = false;
+    };
+  }, [esChofer, choferUidViaje]);
+
+  useEffect(() => {
+    if (!chatId) return;
+    AsyncStorage.getItem(`placa_ok_${chatId}`)
+      .then((v) => {
+        if (v === '1') setPlacaConfirmada(true);
+      })
+      .catch(() => {});
+  }, [chatId]);
+
+  const confirmarPlaca = () => {
+    setPlacaConfirmada(true);
+    if (chatId) AsyncStorage.setItem(`placa_ok_${chatId}`, '1').catch(() => {});
+  };
+
+  const placaNoCoincide = async () => {
+    if (placaReportada) return;
+    const info: any = chatData;
+    const ok = await reportarEstafaDirecto(
+      {
+        tipo: 'viaje_placa',
+        referenciaId: String(chatId || ''),
+        acusadoUid: info?.choferUid || null,
+        acusadoNombre: info?.choferNombre || 'Chofer',
+        resumen: `Placa esperada: ${info?.choferPlaca || 'sin registrar'}`,
+        reportanteUid: user?.uid || null,
+        reportanteNombre: user?.nombre,
+      },
+      'La placa de la moto no coincide con la del viaje'
+    );
+    if (ok) {
+      setPlacaReportada(true);
+      mostrarAlerta(
+        'No subas a esa moto',
+        'Ya avisamos al equipo de TamboRuta. Cancela este viaje y pide otro. Si te sientes en peligro, llama al 105.'
+      );
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -526,8 +585,8 @@ export default function ViajeChatScreen() {
     const info = chatData as any;
     const msg =
       `🛡️ *Viaje seguro en TamboRuta*\n` +
-      `Chofer: ${info?.choferNombre || 'Verificado'}\n` +
-      `Placa: ${info?.choferPlaca || 'Verificada'} (${info?.choferModelo || 'Mototaxi'} ${info?.choferColor || ''})\n` +
+      `Chofer: ${info?.choferNombre || 'Chofer'}\n` +
+      `Placa: ${info?.choferPlaca || 'sin registrar'} (${info?.choferModelo || 'Mototaxi'} ${info?.choferColor || ''})\n` +
       `Desde: ${info?.origen || 'Punto de recojo'}\n` +
       `Hacia: ${info?.destino || 'Destino'}\n` +
       `Tarifa: S/ ${info?.precioAcordado ?? info?.precio ?? ''}\n\n` +
@@ -850,7 +909,7 @@ export default function ViajeChatScreen() {
           <ShieldCheck color="#059669" size={18} />
           <View>
             <Text style={{ fontSize: 12, fontWeight: '800', color: '#111827' }}>
-              Placa: {placaMostrar || 'Verificada'} · PIN: {pinMostrar}
+              Placa: {placaMostrar || 'sin registrar'} · PIN: {pinMostrar}
             </Text>
             <Text style={{ fontSize: 11, color: '#6b7280' }}>
               {etapaActual === 'hacia_cliente'
@@ -868,6 +927,32 @@ export default function ViajeChatScreen() {
           </Pressable>
         )}
       </View>
+
+      {/* 🛡️ Antes de subir: confirma la placa (solo pasajero, mientras el chofer viene) */}
+      {!esChofer && etapaActual === 'hacia_cliente' && !placaConfirmada && (
+        <View style={styles.placaCard}>
+          <Text style={styles.placaTitulo}>🛵 Antes de subir, confirma la placa</Text>
+          <Text style={styles.placaNumero}>{placaMostrar || 'SIN PLACA'}</Text>
+          {!placaMostrar && (
+            <Text style={styles.placaAviso}>
+              Este chofer no registró placa. Pregúntale su nombre y compáralo: {info?.choferNombre || 'Chofer'}.
+            </Text>
+          )}
+          <SelloConfianza perfil={perfilChofer} compacto />
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+            <Pressable onPress={confirmarPlaca} style={[styles.placaBtn, { backgroundColor: '#059669' }]}>
+              <Text style={styles.placaBtnTxt}>✅ Sí coincide</Text>
+            </Pressable>
+            <Pressable
+              onPress={placaNoCoincide}
+              disabled={placaReportada}
+              style={[styles.placaBtn, { backgroundColor: placaReportada ? '#9ca3af' : '#dc2626' }]}
+            >
+              <Text style={styles.placaBtnTxt}>{placaReportada ? 'Reportado' : '⚠️ No coincide'}</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
 
       {/* Pestañas superiores */}
       <View style={styles.tabsBar}>
@@ -1250,6 +1335,30 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#fca5a5',
   },
+  placaCard: {
+    backgroundColor: '#fff',
+    marginHorizontal: 10,
+    marginTop: 8,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 2,
+    borderColor: '#f59e0b',
+  },
+  placaTitulo: { fontSize: 14, fontWeight: '900', color: '#111827' },
+  placaNumero: {
+    fontSize: 30,
+    fontWeight: '900',
+    color: '#111827',
+    letterSpacing: 3,
+    textAlign: 'center',
+    backgroundColor: '#fef3c7',
+    borderRadius: 10,
+    paddingVertical: 6,
+    marginVertical: 8,
+  },
+  placaAviso: { fontSize: 12, color: '#92400e', fontWeight: '700', marginBottom: 6 },
+  placaBtn: { flex: 1, minHeight: 44, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  placaBtnTxt: { color: '#fff', fontWeight: '900', fontSize: 14 },
   securityBar: {
     flexDirection: 'row',
     alignItems: 'center',

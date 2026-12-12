@@ -74,6 +74,7 @@ import {
 import { useVerificacionesPendientes } from "@/hooks/useVerificacionesPendientes";
 import { esCuentaVerificada, estaBloqueado, textoBloqueo } from "@/lib/confianza";
 import { SelloConfianza } from "@/components/SelloConfianza";
+import { BotonComoNoCaer } from "@/components/TarjetaSeguridad";
 interface ChoferAliadoPerfil {
   id: string;
   nombre: string;
@@ -1000,6 +1001,11 @@ export default function PerfilScreen() {
             ) : null}
           </View>
         )}
+
+        {/* 🛡️ Para todos: cómo no caer en estafas + reportar */}
+        <View style={{ marginBottom: 12 }}>
+          <BotonComoNoCaer />
+        </View>
 
         {esUsuarioNormal && (
           <View style={styles.infoCard}>

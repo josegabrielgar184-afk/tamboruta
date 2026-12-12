@@ -994,6 +994,7 @@ export default function MuralScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontWeight: '800', color: '#111827', fontSize: 15 }}>
                     {item.creadorNombre}
+                    <Text style={{ fontWeight: '700', color: '#9ca3af', fontSize: 11 }}>  · 👤 vecino</Text>
                   </Text>
                   <Text style={{ color: '#059669', fontSize: 12, fontWeight: '700' }}>
                     {getEtiquetaCategoria(item.categoria, item.tema)}
@@ -1063,6 +1064,14 @@ export default function MuralScreen() {
                   resizeMode="cover"
                 />
               ) : null}
+
+              {(item.categoria === 'perdidos' || item.categoria === 'chambas') && (
+                <Text style={styles.avisoAdelanto}>
+                  {item.categoria === 'perdidos'
+                    ? '🚩 Nunca adelantes dinero para "recuperar" algo perdido. Encuéntrate en un lugar público.'
+                    : '🚩 Ningún trabajo serio te cobra por adelantado. No yapees para "asegurar" una chamba.'}
+                </Text>
+              )}
 
               {esTemaAlDia && (
                 <View style={styles.filaReacciones}>
@@ -1647,6 +1656,17 @@ const styles = StyleSheet.create({
     borderColor: '#fde68a',
   },
   tabChipAlDia: { backgroundColor: '#fff7ed', borderColor: '#fdba74' },
+  avisoAdelanto: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400e',
+    backgroundColor: '#fffbeb',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
   btnCompartir: {
     backgroundColor: '#16a34a',
     paddingVertical: 12,

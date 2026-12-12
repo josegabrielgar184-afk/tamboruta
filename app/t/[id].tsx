@@ -286,8 +286,15 @@ export default function TemaCompartidoScreen() {
             ) : null}
 
             <Text style={s.autor}>
-              {pub.creadorNombre || 'Vecino'} · {haceCuanto(pub.revisadoEn || pub.createdAt)}
+              👤 {pub.creadorNombre || 'Vecino'} · {haceCuanto(pub.revisadoEn || pub.createdAt)}
             </Text>
+            {(pub.categoria === 'perdidos' || pub.categoria === 'chambas') && (
+              <Text style={s.avisoAdelanto}>
+                {pub.categoria === 'perdidos'
+                  ? '🚩 Nunca adelantes dinero para "recuperar" algo perdido. Encuéntrate en un lugar público.'
+                  : '🚩 Ningún trabajo serio te cobra por adelantado. No yapees para "asegurar" una chamba.'}
+              </Text>
+            )}
 
             {esAlDia && (
               <View style={s.filaReacciones}>
@@ -445,6 +452,17 @@ const s = StyleSheet.create({
   foto: { width: '100%', height: 220, borderRadius: 14, marginTop: 10, backgroundColor: '#f3f4f6' },
   autor: { fontSize: 12, color: '#6b7280', fontWeight: '700', marginTop: 10 },
   filaReacciones: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  avisoAdelanto: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400e',
+    backgroundColor: '#fffbeb',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginTop: 10,
+    overflow: 'hidden',
+  },
   btnReaccion: {
     flexDirection: 'row',
     alignItems: 'center',

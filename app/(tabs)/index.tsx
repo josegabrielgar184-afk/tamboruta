@@ -62,6 +62,9 @@ import { obtenerDisponibilidadParadero } from '@/lib/metricas';
 import { MapaZona, MapaSelector, MotoCercana, TAMBOGRANDE_DEFAULT } from '@/components/MapaZona';
 import BannerInstalar from '@/components/BannerInstalar';
 import { marcarPasoEmbudo } from '@/lib/embudo';
+import { useCuentasVerificadas } from '@/hooks/useCuentasVerificadas';
+import { SelloMini } from '@/components/SelloConfianza';
+import { BotonComoNoCaer } from '@/components/TarjetaSeguridad';
 import {
   CATEGORIA_AL_DIA,
   estaFijado,
@@ -337,6 +340,8 @@ export default function RutasScreen() {
   const storeUser = useAuthStore((s: any) => s.user);
   const uid = storeUser?.uid || auth.currentUser?.uid;
   const router = useRouter();
+  // 🛡️ Choferes verificados en persona (placa y DNI) por TamboRuta
+  const choferesVerificados = useCuentasVerificadas('chofer');
   const { reproducir } = useSoundAlerta();
 
   const [modalBienvenida, setModalBienvenida] = useState(false);
@@ -1498,7 +1503,7 @@ export default function RutasScreen() {
     setTimeoutActivo(true);
     const s = sol as any;
     const pinSeguridad = String(Math.floor(1000 + Math.random() * 9000));
-    const placaOferta = oferta.choferPlaca || 'Verificada';
+    const placaOferta = oferta.choferPlaca || '';
 
     try {
       const resultado = await runTransaction(db, async (tx) => {
@@ -3020,6 +3025,14 @@ export default function RutasScreen() {
               </Text>
             </View>
 
+            <View style={[styles.guiaCardItem, { backgroundColor: '#ecfdf5', borderColor: '#6ee7b7' }]}>
+              <Text style={styles.guiaCardTitle}>🛡️ Busca el sello verde</Text>
+              <Text style={styles.guiaCardDesc}>
+                "Verificado por TamboRuta" = revisamos en persona su DNI y su local o placa. Paga al
+                recibir y nunca adelantes dinero.
+              </Text>
+            </View>
+
             <Pressable
               onPress={async () => {
                 await AsyncStorage.setItem('tamboruta_onboarding_visto', 'true');
@@ -3470,6 +3483,12 @@ export default function RutasScreen() {
               </View>
             ) : (
               <ScrollView keyboardShouldPersistTaps="always">
+                <View style={styles.consejoOfertas}>
+                  <Text style={styles.consejoOfertasTxt}>
+                    🛡️ Prefiere choferes verificados y confirma la placa antes de subir. Paga al llegar.
+                  </Text>
+                  <BotonComoNoCaer texto="Consejos" compacto />
+                </View>
                 {ofertas.map((o) => {
                   const esDestacado = o.choferPlan === 'premium' || o.choferPlan === 'oro';
                   const etiquetaPlan = getEtiquetaPlanChofer(o.choferPlan);
@@ -3506,6 +3525,18 @@ export default function RutasScreen() {
                           <Text style={{ fontWeight: '700', color: '#111827', fontSize: 15 }}>
                             {o.choferNombre} {etiquetaPlan}
                           </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 3 }}>
+                            <SelloMini verificado={choferesVerificados.has(o.choferUid)} />
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: '800',
+                                color: o.choferPlaca ? '#111827' : '#b45309',
+                              }}
+                            >
+                              {o.choferPlaca ? `Placa ${o.choferPlaca}` : '⚠️ Sin placa registrada'}
+                            </Text>
+                          </View>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
                             <Star color="#fbbf24" size={13} fill="#fbbf24" />
                             <Text style={{ color: '#6b7280', fontSize: 12 }}>
@@ -3565,6 +3596,15 @@ const styles = StyleSheet.create({
   },
   novedadCardFlash: { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
   novedadCardMural: { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' },
+  consejoOfertas: {
+    backgroundColor: '#ecfdf5',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  consejoOfertasTxt: { fontSize: 12, color: '#065f46', fontWeight: '700', lineHeight: 17 },
   alDiaCard: {
     marginHorizontal: 20,
     marginBottom: 12,
